@@ -977,7 +977,8 @@ where a value came from (`field_origins`: `"file"`, `"user"` or
 is not a known fact, whatever its value: `n_sweeps=1` may be a
 structural default. `excitation_energy` and `pass_energy` are the
 exception — every reader sets them only from the file and leaves them
-`None` otherwise. Only the VAMAS reader records origins so far.
+`None` otherwise. The VAMAS and PEAK HDF5 readers record origins; the
+others do not yet.
 
 Analyzer transmission is four facts, not one: whether the intensity was
 divided by a curve (`transmission_applied`), what that rests on

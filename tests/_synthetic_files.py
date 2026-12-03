@@ -1,7 +1,7 @@
 """In-test builders for synthetic XPS instrument files.
 
 These generate small but structurally valid PXT (Igor packed experiment),
-IBW (standalone Igor wave v5), VAMAS, NPL and SES-text files from scratch,
+IBW (standalone Igor wave v5), VAMAS, NPL, SES-text and PEAK HDF5 files from scratch,
 so the reader tests can run on any machine / public CI without the private
 measured-data tree (``TOYOMACRO_TESTDATA``).
 
@@ -307,4 +307,95 @@ def write_ses_txt(
         row = " ".join(str(int(v)) for v in block[i])
         out.append(f"{energy[i]:.3f} {row}")
     path.write_text("\n".join(out) + "\n")
+    return path
+
+
+# --- Scienta Omicron PEAK HDF5 ------------------------------------------
+
+
+def write_peak_h5(
+    path: Path,
+    image: np.ndarray,
+    energy: np.ndarray,
+    detector: np.ndarray | None = None,
+    *,
+    energy_mode: str = "Binding",
+    lens_mode: str = "Transmission",
+    detector_label: str = "PositionX",
+    detector_unit: str = "mm",
+    name: str = "Si 2p",
+    excitation_energy: float | None = 1486.7,
+    pass_energy: float | None = 100.0,
+    loop_count: int | None = 1,
+    start_time: str | None = "2020-01-02T03:04:05",
+    intensity_unit: str | None = "au",
+    version: int = 5,
+    vendor: str = "Scienta Omicron",
+    file_type: str = "Spectrum",
+    write_axes_attr: bool = True,
+    write_axis_scaling: bool = True,
+) -> Path:
+    """Write a PEAK-like spectrum file.
+
+    ``image`` is given energy-first, ``(n_energy, n_detector)`` or
+    ``(n_energy,)``, and stored the way PEAK stores it: detector first.
+    ``energy`` and ``detector`` are channel centres on a uniform grid.
+    As in a PEAK file they go into the ``offset`` / ``delta`` / ``count``
+    attributes, while the axis dataset holds the channel edges, half a
+    step before the centres.
+    Only the groups and datasets ``PeakH5Reader`` looks at are written,
+    plus a few scalars that it should pass through untouched.
+    """
+    import h5py
+
+    image = np.asarray(image, dtype=np.float32)
+
+    def write_axis(group, key: str, centres, unit: str, label: str) -> None:
+        centres = np.asarray(centres, dtype=np.float64)
+        delta = float(centres[1] - centres[0])
+        axis = group.create_dataset(key, data=centres - delta / 2)
+        axis.attrs["units"] = np.bytes_(unit)
+        axis.attrs["label"] = np.bytes_(label)
+        if write_axis_scaling:
+            axis.attrs["offset"] = float(centres[0])
+            axis.attrs["delta"] = delta
+            axis.attrs["count"] = int(centres.shape[0])
+
+    with h5py.File(path, "w") as f:
+        f.attrs["vendor"] = np.bytes_(vendor)
+        f.attrs["type"] = np.bytes_(file_type)
+        f.attrs["version"] = version
+        spectrum = f.create_group("acquisition/spectrum")
+        spectrum["name"] = np.bytes_(name)
+        if loop_count is not None:
+            spectrum["acquisition_loop_count"] = np.int32(loop_count)
+        data = spectrum.create_group("data")
+        data.attrs["NX_class"] = np.bytes_("NXdata")
+        data.attrs["signal"] = np.bytes_("data")
+        dset = data.create_dataset("data", data=image.T if image.ndim == 2 else image)
+        if intensity_unit is not None:
+            dset.attrs["units"] = np.bytes_(intensity_unit)
+        write_axis(data, "x_axis", energy, "eV", f"{energy_mode} Energy")
+        names = ["x_axis"]
+        if image.ndim == 2:
+            write_axis(data, "y_axis", detector, detector_unit, detector_label)
+            names = ["y_axis", "x_axis"]
+        if write_axes_attr:
+            data.attrs["axes"] = names
+
+        definition = f.create_group("acquisition/spectrum_definition")
+        definition["energy_mode"] = np.bytes_(energy_mode)
+        definition["lens_mode_name"] = np.bytes_(lens_mode)
+        definition["acquisition_mode"] = np.bytes_("Image")
+        if pass_energy is not None:
+            definition["pass_energy"] = np.float64(pass_energy)
+        log = f.create_group("acquisition/spectrum_log")
+        if start_time is not None:
+            log["start_time"] = np.bytes_(start_time)
+        source = f.create_group("instrument/analyser/excitation_source")
+        if excitation_energy is not None:
+            source["energy"] = np.float64(excitation_energy)
+        f["instrument/analyser/model"] = np.bytes_("SYNTH")
+        f["sample/name"] = np.bytes_("synthetic sample")
+        f["user/name"] = np.bytes_("synthetic user")
     return path
