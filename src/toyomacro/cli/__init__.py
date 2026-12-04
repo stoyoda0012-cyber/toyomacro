@@ -67,7 +67,7 @@ def main():
     )
     import_parser.add_argument(
         "--format",
-        choices=["auto", "pxt", "ses", "vamas", "npl"],
+        choices=["auto", "pxt", "ses", "vamas", "npl", "peak"],
         default="auto",
         help="File format (default: auto-detect)",
     )

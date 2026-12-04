@@ -10,6 +10,41 @@ archived on Zenodo for a citable DOI.
 
 ### Added
 
+- **Reader for Scienta Omicron PEAK HDF5 spectrum files
+  (`PeakH5Reader`, format `"peak"`).** A PEAK `.h5` file is recognised
+  by its content (root `vendor = "Scienta Omicron"`, `type =
+  "Spectrum"`, and an `acquisition/spectrum/data` group holding a `data`
+  dataset), because the
+  extension is shared with Toyomacro's own HDF5 files; `is_peak_h5()`
+  is that test. `create_reader`, `detect_format`, `import_file`,
+  `import_folder`, `ensure_h5` and `toyomacro import --format peak`
+  accept such a file.
+  - The detector image comes back as `specdata[n_energy, n_detector]`.
+    PEAK stores it detector-first; the transposition and the stored
+    shape are recorded (`transforms`, `original_shape`,
+    `dimension_roles`). Neither axis is reversed.
+  - Both axes are channel centres, `offset + delta * i` from the axis
+    attributes. The axis datasets in the file start on a channel edge,
+    half a step away; the centres are what PEAK writes to the `.ibw`,
+    `.csv` and `.vms` exports of the same spectrum. A file without
+    usable `offset` / `delta` / `count` is read from the stored values
+    with a `ReaderWarning`.
+  - The second dimension is `"emission_angle"` when its axis unit is
+    `deg`, `"position"` when it is `mm`, otherwise `"unknown"`.
+  - Excitation energy, pass energy, lens mode and loop count are taken
+    from the file with origin `"file"`; an excitation energy of 0 is
+    left unknown. `acquisition_mode` is left empty: PEAK's own value
+    (`"Image"`) and `is_sweep` stay in `vendor_metadata`, as does every
+    other single-valued dataset (sample and user names included; these
+    stay in memory and are not written to the output unless asked).
+  - Intensity is labelled as the file labels it: unit `au`, semantics
+    `"arbitrary"`.
+  - Scope: one 1D spectrum or one energy x detector image per file, as
+    written by files with root `version` 5. Three or more dimensions
+    raise `ValueError`. The reader was checked against the `.ibw`,
+    `.csv` and `.vms` exports of five laboratory Al Kα spectra in
+    Transmission lens mode; an Angular-mode file has not been examined.
+
 - **`VarProFitter`: caller-supplied background columns, fixed widths,
   and a leading-axis batch layout.** All three are opt-in; with the
   defaults, `fit_single` and `fit_batch` return the same numbers as
@@ -39,6 +74,35 @@ archived on Zenodo for a citable DOI.
     raises `ValueError`.
   - `VarProFitter` stays a per-spectrum reference fitter, not part of
     the high-throughput path.
+
+### Changed
+
+- **`ensure_h5` converts a PEAK `.h5` instead of returning it.** Any
+  `.h5` / `.hdf5` path used to be returned as it was, on the assumption
+  that it was already a Toyomacro file; a PEAK spectrum file then failed
+  later for want of `specdata`. Other HDF5 files are still returned
+  untouched.
+- **`import_file` refuses to write over its input or over a PEAK
+  measurement file.** With an HDF5 input the output name can equal the
+  input name in the same directory, and it can equal another PEAK file
+  beside it (`0001.h5` imported as Si2p gives `Si2p_0001.h5`). Both now
+  raise `ValueError` before anything is written; the `_compressed` name
+  is checked too. A new keyword `reserved` names further paths the
+  output must not take.
+- **`import_folder` no longer lets one export replace another.** PEAK
+  writes one measurement as `.h5`, `.ibw` and `.vms` with the same stem,
+  and these can give the same output name. The first file is written
+  and the later ones are reported as `FAILED`; before, each replaced the
+  last and all were reported as converted, so a `.vms` slice could take
+  the place of an 800-slice image.
+- **`ensure_h5` never reuses a PEAK file as an earlier output.** A PEAK
+  `x.h5` newer than `x.ibw` used to be returned for `ensure_h5("x.ibw")`
+  as if it were the converted file. PEAK files are now left out of the
+  reuse check whatever the input format.
+- The importer takes the detector role from the dimension beside
+  `"energy"` in `dimension_roles`, not from its second entry, so a
+  reader may state the roles in the file's own dimension order. The
+  existing readers put energy first and are unaffected.
 
 ## [0.7.0] - 2026-10-25
 

@@ -38,6 +38,7 @@ from toyomacro.io.readers.base_reader import (
     create_reader,
     detect_format,
 )
+from toyomacro.io.readers.peak_h5_reader import HDF5_EXTENSIONS, is_peak_h5
 from toyomacro.io.writers.hdf5_writer import HDF5CreateOptions, HDF5Writer
 
 
@@ -55,7 +56,7 @@ class ImportConfig:
     """Configuration for data import."""
 
     element: str  # e.g. "Si2p" (used for output filename)
-    format: str = "auto"  # auto|pxt|ses|vamas|npl
+    format: str = "auto"  # auto|pxt|ses|vamas|npl|peak
     max_components: int = 6
     energy_scale: str = "auto"  # auto|BE|KE (override energy scale)
     excitation_energy: float | None = None  # override hv
@@ -295,6 +296,7 @@ def import_file(
     *,
     reader: BaseReader | None = None,
     data: RawSpectrumData | None = None,
+    reserved: set[Path] | None = None,
 ) -> ImportResult:
     """Import a single raw data file to HDF5.
 
@@ -302,7 +304,8 @@ def import_file(
               write HDF5 -> compress
 
     Args:
-        input_path: Path to input file (.pxt, .ibw, .txt, .vms, .npl)
+        input_path: Path to input file (.pxt, .ibw, .txt, .vms, .npl, or a
+            Scienta Omicron PEAK .h5)
         output_dir: Output directory for HDF5 files
         config: Import configuration
         reader: An already-parsed reader for ``input_path``, so that a
@@ -315,9 +318,16 @@ def import_file(
             from ``input_path``; this is not checked. Pass the data rather
             than only the reader to keep a declaration: some readers
             return a new object on every read.
+        reserved: Resolved paths that must not be written, such as the
+            outputs of earlier files in the same batch. A clash is an
+            error, raised before anything is written.
 
     Returns:
         ImportResult with output path and statistics
+
+    Raises:
+        ValueError: If the output would replace the input file, a Scienta
+            Omicron PEAK measurement file, or a path in ``reserved``.
     """
     t0 = time.perf_counter()
 
@@ -394,6 +404,28 @@ def import_file(
     output_path = output_dir / output_filename
     if output_path.parent.resolve() != output_dir.resolve():
         raise ValueError(f"output name {output_filename!r} leaves the output directory")
+    targets = [output_path]
+    if config.compress:
+        targets.append(output_path.with_name(
+            output_path.stem + "_compressed" + output_path.suffix))
+    for target in targets:
+        if target.resolve() == input_path.resolve():
+            # Only an HDF5 input can share its name with the output.
+            raise ValueError(
+                f"output {target.name!r} would overwrite the input file; "
+                "choose another output directory"
+            )
+        if target.exists() and is_peak_h5(target):
+            # Another measurement's original file, not an earlier output.
+            raise ValueError(
+                f"output {target.name!r} would overwrite a Scienta Omicron "
+                "PEAK measurement file; choose another output directory"
+            )
+        if reserved is not None and target.resolve() in reserved:
+            raise ValueError(
+                f"output {target.name!r} was already written by another "
+                "input in this batch; give the inputs distinct names"
+            )
 
     # 7. Write HDF5
     # dim_shape: non-energy dimensions of the original data before flattening
@@ -432,10 +464,10 @@ def import_file(
         # Save dim0_is_angle without re-inferring an unknown detector axis.
         # The reader owns this format-specific classification; extension,
         # channel count, or instrument name alone are not evidence of angle.
-        detector_role = (
-            data.metadata.dimension_roles[1]
-            if len(data.metadata.dimension_roles) > 1
-            else "unknown"
+        # dimension_roles follows the file's own dimension order, in which
+        # energy need not come first: the detector axis is the one beside it.
+        detector_role = next(
+            (r for r in data.metadata.dimension_roles if r != "energy"), "unknown"
         )
         dim0_is_angle = len(angle) > 1 and detector_role == "emission_angle"
         writer.write_dim0_is_angle(dim0_is_angle)
@@ -555,10 +587,13 @@ def import_folder(
     input_dir = Path(input_dir)
     output_dir = Path(output_dir)
 
-    # Find all supported files
+    # Find all supported files. An .h5 is one only if it is a PEAK spectrum
+    # file: Toyomacro's own HDF5 files in the folder are not inputs.
     supported_exts = {".pxt", ".ibw", ".txt", ".vms", ".npl"}
     files = sorted(
-        f for f in input_dir.iterdir() if f.suffix.lower() in supported_exts
+        f for f in input_dir.iterdir()
+        if f.suffix.lower() in supported_exts
+        or (f.suffix.lower() in HDF5_EXTENSIONS and is_peak_h5(f))
     )
 
     if not files:
@@ -575,10 +610,15 @@ def import_folder(
         print(f"Compress: {config.compress}")
         return []
 
+    # Files of one measurement exported in several formats ("x.h5", "x.ibw",
+    # "x.vms") give the same output name; the first is written and the rest
+    # fail rather than silently replace it.
     results: list[ImportResult] = []
+    written: set[Path] = set()
     for f in files:
         try:
-            result = import_file(f, output_dir, config)
+            result = import_file(f, output_dir, config, reserved=written)
+            written.add(result.output_path.resolve())
             print(
                 f"  {f.name} -> {result.output_path.name} "
                 f"({result.n_spectra} spectra, {result.n_energy} pts, "
@@ -595,7 +635,9 @@ def import_folder(
 # Transparent import: ensure_h5() gateway
 # ============================================================
 
-# Raw formats that can be auto-converted to HDF5
+# Raw formats that can be auto-converted to HDF5, as far as the extension
+# identifies one. A Scienta Omicron PEAK ``.h5`` is also a raw format, but
+# shares its extension with the output and is recognised by content.
 RAW_EXTENSIONS: set[str] = {".pxt", ".ibw", ".txt", ".vms", ".npl"}
 
 # XPS element pattern: matches Si2p, O1s, Au4f, Ta4f, C1s, etc.
@@ -642,16 +684,20 @@ def _find_existing_h5(source_path: Path, output_dir: Path) -> list[Path] | None:
     """
     source_mtime = source_path.stat().st_mtime
     source_stem = source_path.stem
-
     candidates = []
     for h5_file in output_dir.glob("*.h5"):
+        if h5_file.resolve() == source_path.resolve():
+            continue
         h5_stem = h5_file.stem
         # Match: h5 stem == source_stem  (e.g. "O1s" == "O1s")
         # or:    h5 stem ends with "_{source_stem}" (e.g. "Si2p_O1s_arpes" ends with "_O1s_arpes")
         if (
-            h5_stem == source_stem
-            or h5_stem.endswith(f"_{source_stem}")
-        ) and h5_file.stat().st_mtime >= source_mtime:
+            (h5_stem == source_stem or h5_stem.endswith(f"_{source_stem}"))
+            and h5_file.stat().st_mtime >= source_mtime
+            # An instrument's own file can share the name ("x.ibw" beside a
+            # PEAK "x.h5"); it is a measurement, not a converted file.
+            and not is_peak_h5(h5_file)
+        ):
             candidates.append(h5_file)
 
     return sorted(candidates) if candidates else None
@@ -668,7 +714,8 @@ def ensure_h5(
     This is the gateway function for transparent file import. All GUI and
     Web API code paths should use this to open files.
 
-    - .h5/.hdf5 files are returned as-is
+    - .h5/.hdf5 files are returned as-is, except a Scienta Omicron PEAK
+      spectrum file, which is an instrument file and is converted
     - Raw formats (.pxt, .ibw, .txt, .vms, .npl) are auto-converted
     - Previously converted files are reused (mtime-based check)
     - Multi-region files produce one .h5 per region; a region that fails
@@ -692,12 +739,13 @@ def ensure_h5(
     if not filepath.exists():
         raise FileNotFoundError(f"File not found: {filepath}")
 
-    # Already HDF5 -> return as-is
-    if filepath.suffix.lower() in (".h5", ".hdf5"):
+    # Already HDF5 -> return as-is, unless it is an instrument's HDF5
+    is_hdf5 = filepath.suffix.lower() in HDF5_EXTENSIONS
+    if is_hdf5 and not is_peak_h5(filepath):
         return [filepath]
 
     # Check extension is supported
-    if filepath.suffix.lower() not in RAW_EXTENSIONS:
+    if not is_hdf5 and filepath.suffix.lower() not in RAW_EXTENSIONS:
         raise ValueError(f"Unsupported file format: {filepath.suffix}")
 
     out_dir = output_dir or filepath.parent

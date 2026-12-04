@@ -374,7 +374,7 @@ test suite need no external tools or data.
   benchmarks refer to it.
 - `toyomacro.{core, lineshape, background, data, io}` — foundation
   modules the engine uses: lineshapes, backgrounds, quantification
-  reference tables, and file readers (PXT/VAMAS/NPL/two-column text).
+  reference tables, and file readers (PXT/VAMAS/NPL/PEAK HDF5/two-column text).
 - `toyomacro.fitting` — high-level peak-fitting templates that wrap
   the engine for common XPS analyses.
 
@@ -427,7 +427,7 @@ toyomacro/
 │   ├── background/      # Shirley / Tougaard / Linear
 │   ├── data/            # Cross sections, binding energies, IMFP, transmission
 │   ├── fitting/         # Templates, AutoFitter, FastVoigtFitter
-│   └── io/              # HDF5 cache, readers (PXT/IBW/VAMAS/NPL/SES), writers
+│   └── io/              # HDF5 cache, readers (PXT/IBW/VAMAS/NPL/SES/PEAK HDF5), writers
 ├── tests/               # Integration / top-level tests
 └── docs/                # Data provenance (DATA_SOURCES.md)
 ```
@@ -445,11 +445,17 @@ as data — are written up in
 - **HDF5**: ships streaming/chunked writers compatible with the
   DepthProfiler depth-estimate format ([`toyomacro.io.writers`](src/toyomacro/io/writers/)).
 - **MATLAB `.mat`**: read via [`toyomacro.io.readers.mat_reader`](src/toyomacro/io/readers/mat_reader.py).
-- **XPS analyzer files**: PXT, IBW, VAMAS, NPL, SES TXT — all under
+- **XPS analyzer files**: PXT, IBW, VAMAS, NPL, SES TXT and Scienta
+  Omicron PEAK HDF5 — all under
   [`toyomacro.io.readers`](src/toyomacro/io/readers/). VAMAS is read by its
   ISO 14976 structure for experiment mode NORM, scan mode REGULAR and XPS
   blocks, verified on CasaXPS exports from Thermo and Kratos instruments;
   other modes stop with an error, and out-of-scope blocks are listed.
+  A PEAK `.h5` spectrum file is recognised by its content, since it shares
+  the extension with Toyomacro's own HDF5 files; the layout read is that
+  of files with root `version` 5, the only one examined. The JSON wave
+  note PEAK writes into its `.ibw` export is not parsed: such a file is
+  read for its array and axes only.
 
 ## Development
 
@@ -469,7 +475,7 @@ Twelve tests assert a throughput or an elapsed time. They fail on
 hardware slower than the machine their thresholds were set on, which is
 not a defect in the library, so they carry the `perf` marker and
 `-m "not perf"` drops them. Use it when you are working on a laptop and
-want the other 2,823 tests to mean what they say; do not use it to
+want the other 2,865 tests to mean what they say; do not use it to
 decide that a change is safe, because two of the twelve are the only
 guard on the compression codec's decode path.
 
