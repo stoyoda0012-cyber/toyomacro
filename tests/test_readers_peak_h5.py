@@ -9,6 +9,7 @@ are told apart from Toyomacro's own files in the importer.
 
 from __future__ import annotations
 
+import os
 import warnings
 from datetime import datetime
 
@@ -16,7 +17,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tests._synthetic_files import write_peak_h5
+from tests._synthetic_files import write_ibw, write_peak_h5
 from toyomacro.io.importer import (
     ImportConfig,
     ensure_h5,
@@ -94,6 +95,19 @@ class TestDetection:
         f = tmp_path / "junk.h5"
         f.write_bytes(b"not an hdf5 file")
         assert not is_peak_h5(f)
+
+    @pytest.mark.parametrize("broken", ["scalar", "no_data"])
+    def test_vendor_and_type_alone_are_not_enough(self, tmp_path, broken):
+        f = _peak(tmp_path)
+        with h5py.File(f, "a") as h:
+            del h["acquisition/spectrum/data"]
+            if broken == "scalar":
+                h["acquisition/spectrum/data"] = 1.0
+            else:
+                h.create_group("acquisition/spectrum/data")
+        assert not is_peak_h5(f)
+        with pytest.raises(ValueError, match="not a Scienta Omicron PEAK"):
+            detect_format(f)
 
     def test_extension_is_required_by_can_read(self, tmp_path):
         f = _peak(tmp_path, name="in.dat")
@@ -340,6 +354,39 @@ class TestImporter:
         out = ensure_h5(f, element="Si2p")
         assert other not in out and f not in out
         assert not is_peak_h5(out[0])
+
+    def test_a_neighbouring_peak_file_is_never_overwritten(self, tmp_path):
+        # The output name "Si2p_0001.h5" is another measurement's original.
+        f = _peak(tmp_path, name="0001.h5")
+        other = _peak(tmp_path, name="Si2p_0001.h5", image=_image() + 1.0)
+        before = other.read_bytes()
+        with pytest.raises(ValueError, match="PEAK measurement file"):
+            ensure_h5(f, element="Si2p")
+        assert other.read_bytes() == before
+
+    def test_ensure_h5_of_another_format_does_not_reuse_a_peak_file(self, tmp_path):
+        # A PEAK "x.h5" newer than "x.ibw" is a measurement, not its output.
+        ibw = write_ibw(tmp_path / "0001.ibw", _image(), "")
+        peak = _peak(tmp_path, name="0001.h5")
+        os.utime(peak, (ibw.stat().st_mtime + 10,) * 2)
+        before = peak.read_bytes()
+        out = ensure_h5(ibw, element="Si2p")
+        assert peak not in out
+        assert not is_peak_h5(out[0])
+        assert peak.read_bytes() == before
+
+    def test_import_folder_does_not_let_one_export_replace_another(self, tmp_path, capsys):
+        # One measurement exported twice gives the same output name.
+        src = tmp_path / "in"
+        src.mkdir()
+        _peak(src, name="0314 Si 2p.h5")
+        _peak(src, name="0314 Si 2p.hdf5", image=_image() + 1.0)
+        results = import_folder(src, tmp_path / "out", ImportConfig(element="Si2p", compress=False))
+        assert [r.output_path.name for r in results] == ["Si2p_0314 Si 2p.h5"]
+        out = capsys.readouterr().out
+        assert "0314 Si 2p.hdf5 FAILED" in out and "already written" in out
+        with h5py.File(results[0].output_path, "r") as h:
+            np.testing.assert_allclose(h["specdata"][1:], _image().T)
 
     def test_ensure_h5_returns_other_hdf5_untouched(self, tmp_path):
         f = _toyomacro_h5(tmp_path)

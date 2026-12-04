@@ -296,6 +296,7 @@ def import_file(
     *,
     reader: BaseReader | None = None,
     data: RawSpectrumData | None = None,
+    reserved: set[Path] | None = None,
 ) -> ImportResult:
     """Import a single raw data file to HDF5.
 
@@ -317,9 +318,16 @@ def import_file(
             from ``input_path``; this is not checked. Pass the data rather
             than only the reader to keep a declaration: some readers
             return a new object on every read.
+        reserved: Resolved paths that must not be written, such as the
+            outputs of earlier files in the same batch. A clash is an
+            error, raised before anything is written.
 
     Returns:
         ImportResult with output path and statistics
+
+    Raises:
+        ValueError: If the output would replace the input file, a Scienta
+            Omicron PEAK measurement file, or a path in ``reserved``.
     """
     t0 = time.perf_counter()
 
@@ -396,12 +404,28 @@ def import_file(
     output_path = output_dir / output_filename
     if output_path.parent.resolve() != output_dir.resolve():
         raise ValueError(f"output name {output_filename!r} leaves the output directory")
-    if output_path.resolve() == input_path.resolve():
-        # Only an HDF5 input can share its name with the output.
-        raise ValueError(
-            f"output {output_filename!r} would overwrite the input file; "
-            "choose another output directory"
-        )
+    targets = [output_path]
+    if config.compress:
+        targets.append(output_path.with_name(
+            output_path.stem + "_compressed" + output_path.suffix))
+    for target in targets:
+        if target.resolve() == input_path.resolve():
+            # Only an HDF5 input can share its name with the output.
+            raise ValueError(
+                f"output {target.name!r} would overwrite the input file; "
+                "choose another output directory"
+            )
+        if target.exists() and is_peak_h5(target):
+            # Another measurement's original file, not an earlier output.
+            raise ValueError(
+                f"output {target.name!r} would overwrite a Scienta Omicron "
+                "PEAK measurement file; choose another output directory"
+            )
+        if reserved is not None and target.resolve() in reserved:
+            raise ValueError(
+                f"output {target.name!r} was already written by another "
+                "input in this batch; give the inputs distinct names"
+            )
 
     # 7. Write HDF5
     # dim_shape: non-energy dimensions of the original data before flattening
@@ -586,10 +610,15 @@ def import_folder(
         print(f"Compress: {config.compress}")
         return []
 
+    # Files of one measurement exported in several formats ("x.h5", "x.ibw",
+    # "x.vms") give the same output name; the first is written and the rest
+    # fail rather than silently replace it.
     results: list[ImportResult] = []
+    written: set[Path] = set()
     for f in files:
         try:
-            result = import_file(f, output_dir, config)
+            result = import_file(f, output_dir, config, reserved=written)
+            written.add(result.output_path.resolve())
             print(
                 f"  {f.name} -> {result.output_path.name} "
                 f"({result.n_spectra} spectra, {result.n_energy} pts, "
@@ -655,21 +684,20 @@ def _find_existing_h5(source_path: Path, output_dir: Path) -> list[Path] | None:
     """
     source_mtime = source_path.stat().st_mtime
     source_stem = source_path.stem
-    source_is_h5 = source_path.suffix.lower() in HDF5_EXTENSIONS
-
     candidates = []
     for h5_file in output_dir.glob("*.h5"):
-        # An HDF5 source matches its own name, and so can another
-        # instrument file beside it; neither is a converted file.
-        if source_is_h5 and (h5_file.resolve() == source_path.resolve() or is_peak_h5(h5_file)):
+        if h5_file.resolve() == source_path.resolve():
             continue
         h5_stem = h5_file.stem
         # Match: h5 stem == source_stem  (e.g. "O1s" == "O1s")
         # or:    h5 stem ends with "_{source_stem}" (e.g. "Si2p_O1s_arpes" ends with "_O1s_arpes")
         if (
-            h5_stem == source_stem
-            or h5_stem.endswith(f"_{source_stem}")
-        ) and h5_file.stat().st_mtime >= source_mtime:
+            (h5_stem == source_stem or h5_stem.endswith(f"_{source_stem}"))
+            and h5_file.stat().st_mtime >= source_mtime
+            # An instrument's own file can share the name ("x.ibw" beside a
+            # PEAK "x.h5"); it is a measurement, not a converted file.
+            and not is_peak_h5(h5_file)
+        ):
             candidates.append(h5_file)
 
     return sorted(candidates) if candidates else None

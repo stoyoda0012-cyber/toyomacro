@@ -90,15 +90,18 @@ def is_peak_h5(filepath: str | Path) -> bool:
 
     True only for an HDF5 file whose root says ``vendor = "Scienta
     Omicron"`` and ``type = "Spectrum"`` and which holds the
-    ``acquisition/spectrum/data`` group. A Toyomacro HDF5 file, any other
-    HDF5 file, and a file that is not HDF5 at all give False.
+    ``acquisition/spectrum/data`` group with a ``data`` dataset in it. A
+    Toyomacro HDF5 file, any other HDF5 file, and a file that is not HDF5
+    at all give False.
     """
     try:
         with h5py.File(filepath, "r") as f:
+            group = f.get(_DATA_GROUP)
             return (
                 _root_attr(f, "vendor") == _VENDOR
                 and _root_attr(f, "type") == _FILE_TYPE
-                and _DATA_GROUP in f
+                and isinstance(group, h5py.Group)
+                and isinstance(group.get("data"), h5py.Dataset)
             )
     except (OSError, KeyError, ValueError):
         return False

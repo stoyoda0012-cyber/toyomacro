@@ -13,7 +13,8 @@ archived on Zenodo for a citable DOI.
 - **Reader for Scienta Omicron PEAK HDF5 spectrum files
   (`PeakH5Reader`, format `"peak"`).** A PEAK `.h5` file is recognised
   by its content (root `vendor = "Scienta Omicron"`, `type =
-  "Spectrum"`, and the `acquisition/spectrum/data` group), because the
+  "Spectrum"`, and an `acquisition/spectrum/data` group holding a `data`
+  dataset), because the
   extension is shared with Toyomacro's own HDF5 files; `is_peak_h5()`
   is that test. `create_reader`, `detect_format`, `import_file`,
   `import_folder`, `ensure_h5` and `toyomacro import --format peak`
@@ -81,9 +82,23 @@ archived on Zenodo for a citable DOI.
   that it was already a Toyomacro file; a PEAK spectrum file then failed
   later for want of `specdata`. Other HDF5 files are still returned
   untouched.
-- **`import_file` refuses to write over its input.** With an HDF5 input
-  the output name can equal the input name in the same directory; that
-  now raises `ValueError` and leaves the file as it was.
+- **`import_file` refuses to write over its input or over a PEAK
+  measurement file.** With an HDF5 input the output name can equal the
+  input name in the same directory, and it can equal another PEAK file
+  beside it (`0001.h5` imported as Si2p gives `Si2p_0001.h5`). Both now
+  raise `ValueError` before anything is written; the `_compressed` name
+  is checked too. A new keyword `reserved` names further paths the
+  output must not take.
+- **`import_folder` no longer lets one export replace another.** PEAK
+  writes one measurement as `.h5`, `.ibw` and `.vms` with the same stem,
+  and these can give the same output name. The first file is written
+  and the later ones are reported as `FAILED`; before, each replaced the
+  last and all were reported as converted, so a `.vms` slice could take
+  the place of an 800-slice image.
+- **`ensure_h5` never reuses a PEAK file as an earlier output.** A PEAK
+  `x.h5` newer than `x.ibw` used to be returned for `ensure_h5("x.ibw")`
+  as if it were the converted file. PEAK files are now left out of the
+  reuse check whatever the input format.
 - The importer takes the detector role from the dimension beside
   `"energy"` in `dimension_roles`, not from its second entry, so a
   reader may state the roles in the file's own dimension order. The
