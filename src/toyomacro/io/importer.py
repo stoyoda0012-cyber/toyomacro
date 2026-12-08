@@ -88,6 +88,7 @@ class ImportResult:
 
 _DEDUP_SUFFIX_RE = re.compile(r"^(.+?)(_\d+)$")
 _PATH_SEPARATORS_RE = re.compile(r"[/\\\x00]+")
+_PROVENANCE_GROUP = "provenance"
 
 
 def _safe_name(name: str, *, spaces: bool = True) -> str:
@@ -103,6 +104,86 @@ def _safe_name(name: str, *, spaces: bool = True) -> str:
     if spaces:
         out = out.replace(" ", "_")
     return out.lstrip(".") or "region"
+
+
+def _recorded_source(path: Path) -> tuple[str, int] | None:
+    """Input file name and region index a Toyomacro HDF5 file was made from.
+
+    None for anything else: a file that is not HDF5, an HDF5 file without
+    ``specdata`` and ``misc/source_file`` (an instrument's own file, say),
+    or one that cannot be opened. The name is the bare file name the
+    importer records, not a path.
+    """
+    import h5py
+
+    try:
+        with h5py.File(path, "r") as f:
+            has_spectra = "specdata" in f or "specdata_uint16" in f  # plain or compressed
+            if not has_spectra or "misc" not in f or "source_file" not in f["misc"]:
+                return None
+            raw = f["misc"]["source_file"][()]
+            name = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            prov = f.get(_PROVENANCE_GROUP)
+            index = prov.attrs.get("source_region_index", 0) if prov is not None else 0
+            return name, int(index)
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _same_existing_file(a: Path, b: Path) -> bool:
+    """Whether two paths name one existing file (also when only case differs)."""
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
+
+
+def _check_output_target(
+    target: Path, input_path: Path, region_index: int, reserved: set[Path] | None
+) -> None:
+    """Raise ValueError unless ``target`` may be written for this input.
+
+    An existing file is replaced only when it is the earlier output of the
+    same input file and region. Anything else at that path is someone
+    else's data: the input itself, an instrument's file, the output of
+    another input, or a link to a file elsewhere.
+    """
+    hint = "choose another output directory"
+    if target.resolve() == input_path.resolve() or _same_existing_file(target, input_path):
+        # Only an HDF5 input can share its name with the output.
+        raise ValueError(f"output {target.name!r} would overwrite the input file; {hint}")
+    if reserved is not None and (
+        target.resolve() in reserved or any(_same_existing_file(target, p) for p in reserved)
+    ):
+        raise ValueError(
+            f"output {target.name!r} was already written by another "
+            "input in this batch; give the inputs distinct names"
+        )
+    if target.is_symlink():
+        raise ValueError(f"output {target.name!r} is a link to another file; {hint}")
+    if not target.exists():
+        return
+    if is_peak_h5(target):
+        # Another measurement's original file, not an earlier output.
+        raise ValueError(
+            f"output {target.name!r} would overwrite a Scienta Omicron "
+            f"PEAK measurement file; {hint}"
+        )
+    if target.stat().st_nlink > 1:
+        raise ValueError(f"output {target.name!r} is a link to another file; {hint}")
+    recorded = _recorded_source(target)
+    if recorded != (input_path.name, region_index):
+        origin = (f"was converted from {recorded[0]!r} (region {recorded[1]})"
+                  if recorded is not None else "is not a file converted by Toyomacro")
+        raise ValueError(
+            f"output {target.name!r} already exists and {origin}; it is "
+            f"replaced only by a new import of the same input. Remove it or {hint}"
+        )
+
+
+def _compressed_name(output_path: Path) -> Path:
+    """Path of the compressed copy written beside ``output_path``."""
+    return output_path.with_name(output_path.stem + "_compressed" + output_path.suffix)
 
 
 def _generate_output_filename(
@@ -320,14 +401,18 @@ def import_file(
             return a new object on every read.
         reserved: Resolved paths that must not be written, such as the
             outputs of earlier files in the same batch. A clash is an
-            error, raised before anything is written.
+            error, raised before anything is written. The set is updated
+            in place with the paths this call writes: the HDF5 file and,
+            with ``config.compress``, its ``_compressed`` copy.
 
     Returns:
         ImportResult with output path and statistics
 
     Raises:
-        ValueError: If the output would replace the input file, a Scienta
-            Omicron PEAK measurement file, or a path in ``reserved``.
+        ValueError: If an output path (the HDF5 file or its
+            ``_compressed`` copy) is the input file, a path in
+            ``reserved``, a link, or an existing file that is not the
+            earlier output of this same input file and region.
     """
     t0 = time.perf_counter()
 
@@ -404,28 +489,15 @@ def import_file(
     output_path = output_dir / output_filename
     if output_path.parent.resolve() != output_dir.resolve():
         raise ValueError(f"output name {output_filename!r} leaves the output directory")
+    # Both names are settled and checked before anything is written.
     targets = [output_path]
     if config.compress:
-        targets.append(output_path.with_name(
-            output_path.stem + "_compressed" + output_path.suffix))
+        targets.append(_compressed_name(output_path))
     for target in targets:
-        if target.resolve() == input_path.resolve():
-            # Only an HDF5 input can share its name with the output.
-            raise ValueError(
-                f"output {target.name!r} would overwrite the input file; "
-                "choose another output directory"
-            )
-        if target.exists() and is_peak_h5(target):
-            # Another measurement's original file, not an earlier output.
-            raise ValueError(
-                f"output {target.name!r} would overwrite a Scienta Omicron "
-                "PEAK measurement file; choose another output directory"
-            )
-        if reserved is not None and target.resolve() in reserved:
-            raise ValueError(
-                f"output {target.name!r} was already written by another "
-                "input in this batch; give the inputs distinct names"
-            )
+        _check_output_target(
+            target, input_path, data.metadata.source_region_index, reserved)
+    if reserved is not None:
+        reserved.update(t.resolve() for t in targets)
 
     # 7. Write HDF5
     # dim_shape: non-energy dimensions of the original data before flattening
@@ -521,9 +593,7 @@ def import_file(
         try:
             from toyomacro.io.compression import compress_h5_file_streaming
 
-            compressed_path = output_path.with_name(
-                output_path.stem + "_compressed" + output_path.suffix
-            )
+            compressed_path = _compressed_name(output_path)
             compress_h5_file_streaming(
                 input_path=str(output_path),
                 output_path=str(compressed_path),
@@ -618,7 +688,6 @@ def import_folder(
     for f in files:
         try:
             result = import_file(f, output_dir, config, reserved=written)
-            written.add(result.output_path.resolve())
             print(
                 f"  {f.name} -> {result.output_path.name} "
                 f"({result.n_spectra} spectra, {result.n_energy} pts, "
@@ -694,13 +763,25 @@ def _find_existing_h5(source_path: Path, output_dir: Path) -> list[Path] | None:
         if (
             (h5_stem == source_stem or h5_stem.endswith(f"_{source_stem}"))
             and h5_file.stat().st_mtime >= source_mtime
-            # An instrument's own file can share the name ("x.ibw" beside a
-            # PEAK "x.h5"); it is a measurement, not a converted file.
-            and not is_peak_h5(h5_file)
+            # The name alone does not make it this source's output: an
+            # instrument's own "x.h5" can sit beside "x.ibw", and "x.vms"
+            # converts to the same name. The file must say where it came from.
+            and (_recorded_source(h5_file) or ("",))[0] == source_path.name
         ):
             candidates.append(h5_file)
 
     return sorted(candidates) if candidates else None
+
+
+def _region_output_names(
+    element: str, source_path: Path, region_name: str, compress: bool
+) -> set[str]:
+    """Case-folded names of every file one region's import writes."""
+    name = _generate_output_filename(element, source_path, region_name)
+    names = {name.casefold()}
+    if compress:
+        names.add(_compressed_name(Path(name)).name.casefold())
+    return names
 
 
 def ensure_h5(
@@ -779,7 +860,9 @@ def ensure_h5(
         # Names are made unique by the *output file* they produce, not by
         # the region name: distinct names can normalise to the same file
         # ("C 1s/3" and "C 1s/6" both give C1s_...), and one would
-        # silently overwrite the other.
+        # silently overwrite the other. Names are compared without case,
+        # since many file systems do not tell "Survey" from "survey", and
+        # the compressed copy of each region counts as well.
         used: set[str] = set()
         for i in range(n_regions):
             rname = reader.region_names[i]
@@ -792,10 +875,12 @@ def ensure_h5(
                 region_element = base
 
             region_suffix, k = base, 1
-            while _generate_output_filename(region_element, filepath, region_suffix) in used:
+            while not used.isdisjoint(
+                names := _region_output_names(region_element, filepath, region_suffix, compress)
+            ):
                 k += 1
                 region_suffix = f"{base}_{k}"
-            used.add(_generate_output_filename(region_element, filepath, region_suffix))
+            used.update(names)
 
             config = ImportConfig(
                 element=region_element,

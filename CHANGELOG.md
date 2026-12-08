@@ -82,23 +82,41 @@ archived on Zenodo for a citable DOI.
   that it was already a Toyomacro file; a PEAK spectrum file then failed
   later for want of `specdata`. Other HDF5 files are still returned
   untouched.
-- **`import_file` refuses to write over its input or over a PEAK
-  measurement file.** With an HDF5 input the output name can equal the
-  input name in the same directory, and it can equal another PEAK file
-  beside it (`0001.h5` imported as Si2p gives `Si2p_0001.h5`). Both now
-  raise `ValueError` before anything is written; the `_compressed` name
-  is checked too. A new keyword `reserved` names further paths the
-  output must not take.
-- **`import_folder` no longer lets one export replace another.** PEAK
-  writes one measurement as `.h5`, `.ibw` and `.vms` with the same stem,
-  and these can give the same output name. The first file is written
-  and the later ones are reported as `FAILED`; before, each replaced the
-  last and all were reported as converted, so a `.vms` slice could take
-  the place of an 800-slice image.
-- **`ensure_h5` never reuses a PEAK file as an earlier output.** A PEAK
-  `x.h5` newer than `x.ibw` used to be returned for `ensure_h5("x.ibw")`
-  as if it were the converted file. PEAK files are now left out of the
-  reuse check whatever the input format.
+- **`import_file` replaces an existing file only when it is the earlier
+  output of the same input.** It used to write over whatever stood at
+  the output name. Now an existing file is replaced only if it records
+  the same input file name and region index (`misc/source_file`,
+  `/provenance`); otherwise `ValueError` is raised before anything is
+  written. That covers the input itself (an HDF5 input can share its
+  name with the output), a PEAK or other instrument HDF5 file, the
+  output of another input with the same stem (`Si2p.ibw` and
+  `Si2p.vms` both give `Si2p.h5`), and a symbolic or hard link to
+  another file. With `compress=True` the `_compressed` name is checked
+  in the same way before the plain file is started. An output written
+  by a version that did not record its source is not replaced either:
+  remove it or choose another output directory. A new keyword
+  `reserved` names further paths the output must not take, and is
+  updated with the paths the call writes.
+- **`import_folder` no longer lets one input replace another's
+  output.** PEAK writes one measurement as `.h5`, `.ibw` and `.vms`
+  with the same stem, and these can give the same output name; so can
+  names that differ only in case on a file system that ignores case,
+  and one input's plain output and another's `_compressed` copy. The
+  first input is written and the later ones are reported as `FAILED`;
+  before, each replaced the last and all were reported as converted, so
+  a `.vms` slice could take the place of an 800-slice image.
+- **`ensure_h5` reuses an existing file only if it was converted from
+  the requested input.** The name and modification time used to be
+  enough, so a PEAK `x.h5` newer than `x.ibw`, or the output of `x.ibw`
+  when `x.vms` was asked for, was returned as the converted file. When
+  the name is taken by another input's output, the conversion now fails
+  with `ValueError`.
+- **Regions of one file are numbered apart without regard to case, and
+  with their compressed copies counted.** `Survey` and `survey` used to
+  give one file on a case-insensitive file system, and with
+  `compress=True` the compressed copy of `Survey` and the plain output
+  of `Survey_compressed` met at one name. The later region now gets a
+  `_2` suffix on every platform.
 - The importer takes the detector role from the dimension beside
   `"energy"` in `dimension_roles`, not from its second entry, so a
   reader may state the roles in the file's own dimension order. The
