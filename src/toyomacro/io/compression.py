@@ -736,6 +736,13 @@ def compress_h5_file_streaming(
         for key, val in f_in.attrs.items():
             f_out.attrs[key] = val
 
+        # A converted file records whether it is the plain file or the
+        # compressed copy (see toyomacro.io.importer); the copy says so
+        # itself, whoever asked for the compression.
+        prov = f_out.get("provenance")
+        if isinstance(prov, h5py.Group) and "output_form" in prov.attrs:
+            prov.attrs["output_form"] = "compressed"
+
         # --- Tier 1: fitpara -> int16 + column-wise + LZ4 (streaming) ---
         if "fitpara" in f_in and isinstance(f_in["fitpara"], h5py.Dataset):
             fitpara_ds = f_in["fitpara"]

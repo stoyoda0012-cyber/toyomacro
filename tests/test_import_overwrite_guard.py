@@ -309,13 +309,19 @@ class TestFailedConversionKeepsEarlierOutput:
         assert _sha(packed) == packed_before and _is_compressed(packed)
         assert _names(tmp_path) == ["Si2p.h5", "Si2p.ibw", "Si2p_compressed.h5"]
         monkeypatch.undo()
-        assert ensure_h5(src, compress=True) == [packed]
+        # The copy that stayed is of the conversion before this one: it is
+        # neither handed out as the compressed form of the new plain file
+        # nor written over.
+        with pytest.raises(ValueError, match="an earlier conversion"):
+            ensure_h5(src, compress=True)
+        assert _sha(packed) == packed_before
+        assert ensure_h5(src) == [plain]
 
 
 class TestOutputsWithoutAUsableRecord:
     @pytest.mark.parametrize("damage", ["no_provenance", "no_region_index", "fractional_index",
                                         "negative_index", "no_fingerprint", "no_form",
-                                        "unknown_form"])
+                                        "unknown_form", "no_conversion", "no_count"])
     def test_such_an_output_is_neither_reused_nor_replaced(self, tmp_path, damage):
         src = _ibw(tmp_path / "Si2p.ibw", 100.0)
         (out,) = ensure_h5(src)
@@ -332,6 +338,10 @@ class TestOutputsWithoutAUsableRecord:
                 del h["provenance"].attrs["output_form"]
             elif damage == "unknown_form":
                 h["provenance"].attrs["output_form"] = "other"
+            elif damage == "no_conversion":
+                del h["provenance"].attrs["conversion_id"]
+            elif damage == "no_count":
+                del h["misc/source_n_regions"]
             else:
                 del h["misc/source_fingerprint"]
         before = _sha(out)
@@ -508,4 +518,156 @@ class TestTheRegionCountIsChecked:
             ensure_h5(src)
         with pytest.raises(ValueError, match="already exists"):
             import_file(src, tmp_path, _cfg())
+        assert _sha(out) == before
+
+
+class TestCompressedCopyOfAConvertedFile:
+    """Asking for the compressed form later must not import the plain file again."""
+
+    def _fitted(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (plain,) = ensure_h5(src)
+        with h5py.File(plain, "a") as h:  # a fit result saved since
+            h["fitpara"][0, 0, 0] = 42.125
+        return src, plain, _sha(plain)
+
+    def test_the_plain_file_and_its_fit_results_are_kept(self, tmp_path):
+        from toyomacro.io.compression import decode_fitpara_from_h5
+
+        src, plain, kept = self._fitted(tmp_path)
+        (packed,) = ensure_h5(src, compress=True)
+
+        assert packed.name == "Si2p_compressed.h5" and _is_compressed(packed)
+        assert _sha(plain) == kept
+        with h5py.File(packed, "r") as h:  # the copy carries the fit too
+            assert decode_fitpara_from_h5(h)[0, 0, 0] == pytest.approx(42.125, abs=0.01)
+        assert ensure_h5(src, compress=True) == [packed]
+        assert ensure_h5(src) == [plain] and _sha(plain) == kept
+
+    def test_also_when_the_compression_fails(self, tmp_path, monkeypatch):
+        src, plain, kept = self._fitted(tmp_path)
+
+        def fail(input_path, output_path, **kwargs):
+            open(output_path, "wb").write(b"partial")
+            raise OSError("interrupted")
+
+        monkeypatch.setattr("toyomacro.io.compression.compress_h5_file_streaming", fail)
+        assert ensure_h5(src, compress=True) == [plain]
+        assert _sha(plain) == kept and _names(tmp_path) == ["Si2p.h5", "Si2p.ibw"]
+
+    def test_each_region_of_a_file(self, tmp_path, recwarn):
+        f = _vms(tmp_path / "run.vms", {"Survey": 100.0, "Wide": 900.0})
+        plain = ensure_h5(f)
+        with h5py.File(plain[1], "a") as h:
+            h["fitpara"][0, 0, 0] = 42.125
+        kept = [_sha(p) for p in plain]
+
+        packed = ensure_h5(f, compress=True)
+
+        assert [_sha(p) for p in plain] == kept and not recwarn.list
+        assert [p.name for p in packed] == [p.stem + "_compressed.h5" for p in plain]
+        assert [_source(p)[1] for p in packed] == [0, 1]
+        assert ensure_h5(f, compress=True) == packed and ensure_h5(f) == plain
+
+    def test_any_caller_of_the_compression_marks_the_copy(self, tmp_path):
+        from toyomacro.io.compression import compress_h5_file_streaming
+
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (plain,) = ensure_h5(src)
+        other = tmp_path / "elsewhere"
+        other.mkdir()
+        compress_h5_file_streaming(plain, other / plain.name)  # as `toyomacro convert` does
+
+        with h5py.File(other / plain.name, "r") as h:
+            assert h["provenance"].attrs["output_form"] == "compressed"
+        # It is not handed out as the plain file of the input.
+        (made,) = ensure_h5(src, output_dir=other / "new")
+        assert not _is_compressed(made)
+        with pytest.raises(ValueError, match="is the compressed copy"):
+            ensure_h5(src, output_dir=other)
+
+
+class TestRegionsBehindASkippedBlock:
+    """A VAMAS reader numbers what it returns; the file numbers every block."""
+
+    @pytest.mark.parametrize("compress", [False, True])
+    def test_a_second_call_returns_the_same_regions(self, tmp_path, compress):
+        f = write_vamas_iso(tmp_path / "run.vms", blocks=[
+            vamas_iso_block("Auger", n_energy=N_E, technique="AES diff"),
+            _block("B", 100.0), _block("C", 900.0)])
+
+        with pytest.warns(UserWarning):
+            first = ensure_h5(f, compress=compress)
+        assert [_source(p)[1] for p in first] == [1, 2]
+        stamp = {p.name: _sha(p) for p in tmp_path.iterdir()}
+        with pytest.warns(UserWarning):
+            second = ensure_h5(f, compress=compress)
+
+        assert second == first and len(set(first)) == 2
+        assert {p.name: _sha(p) for p in tmp_path.iterdir()} == stamp
+        if not compress:
+            assert [_level(p) for p in second] == [100.0, 900.0]
+
+
+class TestACopyThatCannotBePutBackIsKept:
+    def test_renames_that_keep_failing(self, tmp_path, monkeypatch):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        import_file(src, tmp_path, _cfg(compress=True, max_components=6))
+        real, calls = os.replace, []
+
+        def replace(a, b):
+            calls.append(b)
+            if len(calls) >= 2:
+                raise OSError("device gone")
+            return real(a, b)
+
+        monkeypatch.setattr("toyomacro.io.importer.os.replace", replace)
+        with pytest.raises(OSError, match="could not be put back.*Si2p.h5.*kept as") as error:
+            import_file(src, tmp_path, _cfg(compress=True, max_components=3))
+        monkeypatch.undo()
+
+        # The earlier plain file is still there, under the name the error gives.
+        (copy,) = [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+        assert copy.name in str(error.value)
+        with h5py.File(copy, "r") as h:
+            assert int(np.ravel(h["misc/maxcomp"][()])[0]) == 6
+        with h5py.File(tmp_path / "Si2p_compressed.h5", "r") as h:
+            assert int(np.ravel(h["misc/maxcomp"][()])[0]) == 6
+
+
+class TestImportsFromDataHandedIn:
+    def _data(self, src):
+        from toyomacro.io.readers.base_reader import create_reader
+
+        return create_reader(src).read(0)
+
+    def test_such_an_output_is_replaced_only_by_another(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        out = import_file(src, tmp_path, _cfg(), data=self._data(src)).output_path
+        assert import_file(src, tmp_path, _cfg(), data=self._data(src)).output_path == out
+        before = _sha(out)
+
+        with pytest.raises(ValueError, match="no region count"):
+            import_file(src, tmp_path, _cfg())
+        with pytest.raises(ValueError, match="no region count"):
+            ensure_h5(src)  # nor is it taken for the conversion of the file
+        assert _sha(out) == before
+
+    def test_it_does_not_replace_an_output_that_lost_its_count(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (out,) = ensure_h5(src)
+        with h5py.File(out, "a") as h:
+            h["fitpara"][0, 0, 0] = 42.125
+            del h["misc/source_n_regions"]
+        before = _sha(out)
+        with pytest.raises(ValueError, match="already exists"):
+            import_file(src, tmp_path, _cfg(), data=self._data(src))
+        assert _sha(out) == before
+
+    def test_nor_the_output_of_an_import_through_a_reader(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (out,) = ensure_h5(src)
+        before = _sha(out)
+        with pytest.raises(ValueError, match="no region count"):
+            import_file(src, tmp_path, _cfg(), data=self._data(src))
         assert _sha(out) == before

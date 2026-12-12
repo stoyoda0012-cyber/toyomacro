@@ -86,9 +86,9 @@ archived on Zenodo for a citable DOI.
   output of the same input.** It used to write over whatever stood at
   the output name. Now every output records the input's file name,
   region index, a content identifier (its size and SHA-256; no path),
-  the number of regions it held and whether it is the plain file or the
-  compressed copy, and an existing file is replaced only if all of
-  these match; otherwise
+  the number of regions the reader found and whether it is the plain
+  file or the compressed copy, and an existing file is replaced only if
+  all of these match; otherwise
   `ValueError` is raised before anything is written. That covers the
   input itself (an HDF5 input can share its name with the output), a
   PEAK or other instrument HDF5 file, the output of another input with
@@ -101,7 +101,10 @@ archived on Zenodo for a citable DOI.
   `/provenance` lacks an integer `source_region_index` or the form of
   the file, is not replaced either: remove it or choose another output directory. A new keyword
   `reserved` names further paths the output must not take, and is
-  updated with the paths the call writes.
+  updated with the paths the call writes. An import from data handed
+  in without a reader (`data=`) knows no region count and records that;
+  it replaces only the output of another such import, and an import
+  through a reader does not replace its output.
 - **`import_file` writes under temporary names and renames when
   complete.** A write or compression that failed partway used to leave a
   partly written file at the output name, and the next `ensure_h5`
@@ -111,7 +114,9 @@ archived on Zenodo for a citable DOI.
   complete; on failure the earlier outputs stay as they were and no
   temporary file is left. That holds for the renames too: if the
   compressed copy cannot take its name, the plain file that already did
-  gives it back to the earlier one. A failed compression still returns the plain
+  gives it back to the earlier one. If that cannot be done either, the
+  copy kept of the earlier file stays in the directory under a hidden
+  name, which the error gives. A failed compression still returns the plain
   file, as before.
 - **`import_folder` no longer lets one input replace another's
   output.** PEAK writes one measurement as `.h5`, `.ibw` and `.vms`
@@ -130,16 +135,28 @@ archived on Zenodo for a citable DOI.
   must record this input (name, content identifier and the number of
   regions the input really holds), be no older than it and be of the
   form asked for (plain, or compressed with `compress=True`, as the file
-  records it). They are taken region by region: a region without such a
-  file is converted, and one that has it is left alone, so fit results
-  saved in it are kept. The files are returned in region order. The
+  records it). They are taken region by region, by the index the
+  reader gives the region (in a VAMAS file whose first block is skipped
+  this is not the file's own numbering, and a second call used to
+  return one region twice): a region without such a file is converted,
+  and one that has it is left alone, so fit results saved in it are
+  kept. With `compress=True`, a region that has its plain file gets the
+  compressed copy made from that file, which is not imported again. A
+  compressed copy from an earlier conversion than the plain file beside
+  it (left when a later import could not compress, say) is not
+  returned, and not replaced: `ValueError` asks for it to be removed.
+  The files are returned in region order. The
   input is now parsed and hashed on every call, also when everything is
   already converted. When the name is taken by another input's
   output, the conversion fails with `ValueError`. Converted files made by
-  an earlier version record neither the content identifier nor the
-  form, so they are no longer reused: the next `ensure_h5` on
+  an earlier version record none of these, so they are no longer reused: the next `ensure_h5` on
   their input raises `ValueError` until they are removed or another
   output directory is given.
+- **`compress_h5_file_streaming` marks its output as the compressed
+  copy.** A converted file records its form in `/provenance`
+  (`output_form`), and the compressed copy now says `compressed`
+  whoever ran the compression, `toyomacro convert` included. The mark
+  is set only in files that carry the record.
 - **Regions of one file are numbered apart without regard to case, and
   with their compressed copies counted.** `Survey` and `survey` used to
   give one file on a case-insensitive file system, and with
