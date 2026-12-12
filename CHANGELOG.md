@@ -84,33 +84,56 @@ archived on Zenodo for a citable DOI.
   untouched.
 - **`import_file` replaces an existing file only when it is the earlier
   output of the same input.** It used to write over whatever stood at
-  the output name. Now an existing file is replaced only if it records
-  the same input file name and region index (`misc/source_file`,
-  `/provenance`); otherwise `ValueError` is raised before anything is
-  written. That covers the input itself (an HDF5 input can share its
-  name with the output), a PEAK or other instrument HDF5 file, the
-  output of another input with the same stem (`Si2p.ibw` and
-  `Si2p.vms` both give `Si2p.h5`), and a symbolic or hard link to
-  another file. With `compress=True` the `_compressed` name is checked
-  in the same way before the plain file is started. An output written
-  by a version that did not record its source is not replaced either:
-  remove it or choose another output directory. A new keyword
+  the output name. Now every output records the input's file name,
+  region index, a content identifier (its size and a hash of its first
+  and last MiB; no path) and the number of regions it held, and an
+  existing file is replaced only if all of these match; otherwise
+  `ValueError` is raised before anything is written. That covers the
+  input itself (an HDF5 input can share its name with the output), a
+  PEAK or other instrument HDF5 file, the output of another input with
+  the same stem (`Si2p.ibw` and `Si2p.vms` both give `Si2p.h5`), a
+  same-named input in another directory (or the same input after it
+  changed), and a symbolic or hard link to another file. With
+  `compress=True` the `_compressed` name is checked in the same way
+  before the plain file is started. An output that does not record its
+  input, as one made by an earlier version does not, or whose
+  `/provenance` lacks an integer `source_region_index`, is not replaced
+  either: remove it or choose another output directory. A new keyword
   `reserved` names further paths the output must not take, and is
   updated with the paths the call writes.
+- **`import_file` writes under temporary names and renames when
+  complete.** A write or compression that failed partway used to leave a
+  partly written file at the output name, and the next `ensure_h5`
+  could return it: a failed re-conversion turned a good output into a
+  file of zeros. The plain and compressed files are now written to
+  hidden temporary files beside them and take their final names only when
+  complete; on failure the earlier outputs stay as they were and no
+  temporary file is left. A failed compression still returns the plain
+  file, as before.
 - **`import_folder` no longer lets one input replace another's
   output.** PEAK writes one measurement as `.h5`, `.ibw` and `.vms`
   with the same stem, and these can give the same output name; so can
   names that differ only in case on a file system that ignores case,
   and one input's plain output and another's `_compressed` copy. The
-  first input is written and the later ones are reported as `FAILED`;
-  before, each replaced the last and all were reported as converted, so
-  a `.vms` slice could take the place of an 800-slice image.
-- **`ensure_h5` reuses an existing file only if it was converted from
-  the requested input.** The name and modification time used to be
-  enough, so a PEAK `x.h5` newer than `x.ibw`, or the output of `x.ibw`
-  when `x.vms` was asked for, was returned as the converted file. When
-  the name is taken by another input's output, the conversion now fails
-  with `ValueError`.
+  first input is written and the later ones are reported as `FAILED`
+  and left out of the returned list; before, each replaced the last and
+  all were reported as converted, so a `.vms` slice could take the place
+  of an 800-slice image.
+- **`ensure_h5` reuses existing files only if they are the conversion
+  that was asked for.** The name and modification time used to be
+  enough, so a PEAK `x.h5` newer than `x.ibw`, the output of `x.ibw`
+  when `x.vms` was asked for, or the output of a same-named file in
+  another directory was returned as the converted file. Now the files
+  must record this input (name and content identifier), be no older than
+  it, be of the form asked for (plain, or compressed with
+  `compress=True`) and cover every region the input holds; a region
+  that is missing is converted rather than skipped, and the files are
+  returned in region order. When the name is taken by another input's
+  output, the conversion fails with `ValueError`. Converted files made by
+  an earlier version record neither the content identifier nor the
+  region count, so they are no longer reused: the next `ensure_h5` on
+  their input raises `ValueError` until they are removed or another
+  output directory is given.
 - **Regions of one file are numbered apart without regard to case, and
   with their compressed copies counted.** `Survey` and `survey` used to
   give one file on a case-insensitive file system, and with

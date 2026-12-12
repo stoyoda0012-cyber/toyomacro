@@ -127,11 +127,20 @@ class TestForeignFilesAreNotReplaced:
     def test_the_same_input_replaces_its_own_output(self, tmp_path, compress):
         src = _ibw(tmp_path / "Si2p.ibw", 100.0)
         first = import_file(src, tmp_path, _cfg(compress))
-        _ibw(src, 200.0)
         second = import_file(src, tmp_path, _cfg(compress))
         assert second.output_path == first.output_path
         assert _is_compressed(second.output_path) is compress
-        assert _level(tmp_path / "Si2p.h5") == 200.0
+        assert _level(tmp_path / "Si2p.h5") == 100.0
+
+    def test_a_changed_input_of_the_same_name_does_not_replace_the_output(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        import_file(src, tmp_path, _cfg())
+        out = tmp_path / "Si2p.h5"
+        before = _sha(out)
+        _ibw(src, 200.0)
+        with pytest.raises(ValueError, match="a different file named 'Si2p.ibw'"):
+            import_file(src, tmp_path, _cfg())
+        assert _sha(out) == before and _level(out) == 100.0
 
 
 class TestNamesThatDifferOnlyInCase:
@@ -224,3 +233,129 @@ class TestAnotherInputWithTheSameName:
         # Control: the input it was made from still finds it.
         assert ensure_h5(ibw) == [out]
         assert unchanged()
+
+
+class TestSameNameInAnotherDirectory:
+    @pytest.mark.parametrize("compress", [False, True])
+    def test_another_measurement_is_neither_reused_nor_replaced(self, tmp_path, compress):
+        a, b, out = tmp_path / "a", tmp_path / "b", tmp_path / "out"
+        for d in (a, b, out):
+            d.mkdir()
+        _ibw(a / "Si2p.ibw", 100.0)
+        _ibw(b / "Si2p.ibw", 900.0)
+        (first,) = ensure_h5(a / "Si2p.ibw", output_dir=out, compress=compress)
+        before = {p.name: _sha(p) for p in out.iterdir()}
+
+        with pytest.raises(ValueError, match="a different file named 'Si2p.ibw'"):
+            ensure_h5(b / "Si2p.ibw", output_dir=out, compress=compress)
+        with pytest.raises(ValueError, match="a different file named 'Si2p.ibw'"):
+            import_file(b / "Si2p.ibw", out, _cfg(compress))
+
+        assert {p.name: _sha(p) for p in out.iterdir()} == before
+        assert ensure_h5(a / "Si2p.ibw", output_dir=out, compress=compress) == [first]
+        # The recorded identifier holds no path.
+        with h5py.File(first, "r") as h:
+            assert str(tmp_path) not in str(h["misc/source_fingerprint"][()])
+
+    def test_a_moved_copy_of_the_input_still_finds_its_output(self, tmp_path):
+        a, b, out = tmp_path / "a", tmp_path / "b", tmp_path / "out"
+        for d in (a, b, out):
+            d.mkdir()
+        _ibw(a / "Si2p.ibw", 100.0)
+        (b / "Si2p.ibw").write_bytes((a / "Si2p.ibw").read_bytes())
+        (first,) = ensure_h5(a / "Si2p.ibw", output_dir=out)
+        assert ensure_h5(b / "Si2p.ibw", output_dir=out) == [first]
+
+
+class TestFailedConversionKeepsEarlierOutput:
+    def _two_files(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        import_file(src, tmp_path, _cfg(compress=True))
+        plain, packed = tmp_path / "Si2p.h5", tmp_path / "Si2p_compressed.h5"
+        return src, plain, packed
+
+    def test_failure_while_writing_spectra(self, tmp_path, monkeypatch):
+        src, plain, packed = self._two_files(tmp_path)
+        before = {p.name: _sha(p) for p in tmp_path.iterdir()}
+
+        def fail(self, *args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("toyomacro.io.importer.HDF5Writer.write_spectra_batch", fail)
+        with pytest.raises(OSError, match="disk full"):
+            import_file(src, tmp_path, _cfg(compress=True))
+
+        assert {p.name: _sha(p) for p in tmp_path.iterdir()} == before  # nothing left over
+        assert _level(plain) == 100.0
+        monkeypatch.undo()
+        assert ensure_h5(src, compress=True) == [packed]
+        assert ensure_h5(src) == [plain]
+
+    def test_failure_while_compressing(self, tmp_path, monkeypatch):
+        src, plain, packed = self._two_files(tmp_path)
+        packed_before = _sha(packed)
+
+        def fail(input_path, output_path, **kwargs):
+            open(output_path, "wb").write(b"partial")  # as a crash would leave it
+            raise OSError("interrupted")
+
+        monkeypatch.setattr("toyomacro.io.compression.compress_h5_file_streaming", fail)
+        result = import_file(src, tmp_path, _cfg(compress=True))
+
+        # The plain file is the result, as before; the earlier compressed
+        # copy is not damaged and no partial file is left.
+        assert result.output_path == plain and not result.compressed
+        assert _sha(packed) == packed_before and _is_compressed(packed)
+        assert _names(tmp_path) == ["Si2p.h5", "Si2p.ibw", "Si2p_compressed.h5"]
+        monkeypatch.undo()
+        assert ensure_h5(src, compress=True) == [packed]
+
+
+class TestOutputsWithoutAUsableRecord:
+    @pytest.mark.parametrize("damage", ["no_provenance", "no_region_index", "fractional_index",
+                                        "negative_index", "no_fingerprint"])
+    def test_such_an_output_is_neither_reused_nor_replaced(self, tmp_path, damage):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (out,) = ensure_h5(src)
+        with h5py.File(out, "a") as h:
+            if damage == "no_provenance":
+                del h["provenance"]
+            elif damage == "no_region_index":
+                del h["provenance"].attrs["source_region_index"]
+            elif damage == "fractional_index":
+                h["provenance"].attrs["source_region_index"] = 0.75
+            elif damage == "negative_index":
+                h["provenance"].attrs["source_region_index"] = np.int64(-1)
+            else:
+                del h["misc/source_fingerprint"]
+        before = _sha(out)
+
+        with pytest.raises(ValueError, match="already exists"):
+            ensure_h5(src)
+        with pytest.raises(ValueError, match="already exists"):
+            import_file(src, tmp_path, _cfg())
+        assert _sha(out) == before and _names(tmp_path) == ["Si2p.h5", "Si2p.ibw"]
+
+
+class TestCacheCoversTheRequest:
+    def test_a_missing_region_is_converted_not_skipped(self, tmp_path, recwarn):
+        f = _vms(tmp_path / "run.vms", {"Survey": 100.0, "Wide": 900.0})
+        # Only region 1 has been converted so far.
+        import_file(f, tmp_path, ImportConfig(element="Wide", compress=False, region_index=1))
+
+        paths = ensure_h5(f)
+
+        assert len(paths) == 2 and not paths[0].samefile(paths[1])
+        assert [(_source(p)[1], _level(p)) for p in paths] == [(0, 100.0), (1, 900.0)]
+        assert not recwarn.list
+
+    def test_the_form_asked_for_is_the_form_returned(self, tmp_path):
+        f = _vms(tmp_path / "compressed.vms", {"Survey": 100.0, "Survey_compressed": 900.0})
+        packed = ensure_h5(f, compress=True)
+        assert len(packed) == 2 and all(_is_compressed(p) for p in packed)
+        # The same call again returns the same two files, not the four on disk.
+        assert ensure_h5(f, compress=True) == packed
+        plain = ensure_h5(f)
+        assert len(plain) == 2 and not any(_is_compressed(p) for p in plain)
+        assert [_source(p)[1] for p in plain] == [0, 1]
+        assert [_level(p) for p in plain] == [100.0, 900.0]
