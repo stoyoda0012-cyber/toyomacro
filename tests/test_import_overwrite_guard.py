@@ -23,6 +23,7 @@ import pytest
 from tests._synthetic_files import vamas_iso_block, write_ibw, write_vamas_iso
 from toyomacro.io.importer import (
     ImportConfig,
+    RegionImportWarning,
     ensure_h5,
     import_file,
     import_folder,
@@ -313,7 +314,8 @@ class TestFailedConversionKeepsEarlierOutput:
 
 class TestOutputsWithoutAUsableRecord:
     @pytest.mark.parametrize("damage", ["no_provenance", "no_region_index", "fractional_index",
-                                        "negative_index", "no_fingerprint"])
+                                        "negative_index", "no_fingerprint", "no_form",
+                                        "unknown_form"])
     def test_such_an_output_is_neither_reused_nor_replaced(self, tmp_path, damage):
         src = _ibw(tmp_path / "Si2p.ibw", 100.0)
         (out,) = ensure_h5(src)
@@ -326,6 +328,10 @@ class TestOutputsWithoutAUsableRecord:
                 h["provenance"].attrs["source_region_index"] = 0.75
             elif damage == "negative_index":
                 h["provenance"].attrs["source_region_index"] = np.int64(-1)
+            elif damage == "no_form":
+                del h["provenance"].attrs["output_form"]
+            elif damage == "unknown_form":
+                h["provenance"].attrs["output_form"] = "other"
             else:
                 del h["misc/source_fingerprint"]
         before = _sha(out)
@@ -359,3 +365,147 @@ class TestCacheCoversTheRequest:
         assert len(plain) == 2 and not any(_is_compressed(p) for p in plain)
         assert [_source(p)[1] for p in plain] == [0, 1]
         assert [_level(p) for p in plain] == [100.0, 900.0]
+
+
+class TestInputsThatDifferOnlyInTheMiddle:
+    """Two measurements with the same settings share size, header and trailer."""
+
+    @pytest.mark.parametrize("compress", [False, True])
+    def test_one_changed_value_is_another_input(self, tmp_path, compress):
+        a, b, out = tmp_path / "a", tmp_path / "b", tmp_path / "out"
+        for d in (a, b, out):
+            d.mkdir()
+        image = np.full((N_E, 40960), 100.0, np.float32)
+        write_ibw(a / "Si2p.ibw", image, "")
+        image[N_E // 2, 20480] = 900.0
+        write_ibw(b / "Si2p.ibw", image, "")
+        raw_a, raw_b = (a / "Si2p.ibw").read_bytes(), (b / "Si2p.ibw").read_bytes()
+        mib = 1 << 20
+        assert len(raw_a) == len(raw_b) > 2 * mib and raw_a != raw_b
+        assert raw_a[:mib] == raw_b[:mib] and raw_a[-mib:] == raw_b[-mib:]
+
+        ensure_h5(a / "Si2p.ibw", output_dir=out, compress=compress)
+        before = {p.name: _sha(p) for p in out.iterdir()}
+        with pytest.raises(ValueError, match="a different file named 'Si2p.ibw'"):
+            ensure_h5(b / "Si2p.ibw", output_dir=out, compress=compress)
+        with pytest.raises(ValueError, match="a different file named 'Si2p.ibw'"):
+            import_file(b / "Si2p.ibw", out, _cfg(compress))
+        assert {p.name: _sha(p) for p in out.iterdir()} == before
+
+
+class TestPublishingIsAllOrNone:
+    def test_a_failed_second_rename_gives_back_the_first(self, tmp_path, monkeypatch):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        import_file(src, tmp_path, _cfg(compress=True, max_components=6))
+        before = {p.name: _sha(p) for p in tmp_path.iterdir()}
+        real, calls = os.replace, []
+
+        def replace(a, b):
+            calls.append(b)
+            if len(calls) == 2:
+                raise OSError("no space left")
+            return real(a, b)
+
+        monkeypatch.setattr("toyomacro.io.importer.os.replace", replace)
+        with pytest.raises(OSError, match="no space left"):
+            import_file(src, tmp_path, _cfg(compress=True, max_components=3))
+        monkeypatch.undo()
+
+        # Both earlier files are back, byte for byte, and nothing else is left.
+        assert {p.name: _sha(p) for p in tmp_path.iterdir()} == before
+        for name in ("Si2p.h5", "Si2p_compressed.h5"):
+            with h5py.File(tmp_path / name, "r") as h:
+                assert int(np.ravel(h["misc/maxcomp"][()])[0]) == 6
+            assert os.stat(tmp_path / name).st_nlink == 1
+
+    def test_a_first_output_that_fails_to_publish_leaves_nothing(self, tmp_path, monkeypatch):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        real, calls = os.replace, []
+
+        def replace(a, b):
+            calls.append(b)
+            if len(calls) == 2:
+                raise OSError("no space left")
+            return real(a, b)
+
+        monkeypatch.setattr("toyomacro.io.importer.os.replace", replace)
+        with pytest.raises(OSError):
+            import_file(src, tmp_path, _cfg(compress=True))
+        assert _names(tmp_path) == ["Si2p.ibw"]
+
+
+class TestEarlierResultsSurviveACompletion:
+    def test_a_region_already_converted_is_not_made_again(self, tmp_path, recwarn):
+        f = _vms(tmp_path / "run.vms", {"Survey": 100.0, "Wide": 900.0})
+        done = import_file(
+            f, tmp_path, ImportConfig(element="Wide", compress=False, region_index=1)
+        ).output_path
+        with h5py.File(done, "a") as h:  # a fit result saved since
+            h["fitpara"][0, 0, 0] = 42.125
+        kept = _sha(done)
+
+        paths = ensure_h5(f)
+
+        assert [_source(p)[1] for p in paths] == [0, 1] and paths[1] == done
+        assert _sha(done) == kept
+        with h5py.File(done, "r") as h:
+            assert float(h["fitpara"][0, 0, 0]) == 42.125
+        assert _level(paths[0]) == 100.0 and not recwarn.list
+        assert ensure_h5(f) == paths
+
+
+class TestTheFormIsRecorded:
+    def test_spectra_too_large_for_16_bits(self, tmp_path):
+        # Such spectra stay in ``specdata`` in the compressed copy too.
+        src = _ibw(tmp_path / "Si2p.ibw", 70000.0)
+        (packed,) = ensure_h5(src, compress=True)
+        assert packed.name == "Si2p_compressed.h5"
+        stamp = {p.name: (_sha(p), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
+
+        assert ensure_h5(src, compress=True) == [packed]
+        (plain,) = ensure_h5(src)
+        assert plain.name == "Si2p.h5"
+        assert {p.name: (_sha(p), p.stat().st_mtime_ns) for p in tmp_path.iterdir()} == stamp
+
+    @pytest.mark.parametrize("compress", [False, True])
+    def test_a_file_at_the_other_forms_name_is_not_replaced(self, tmp_path, compress):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        import_file(src, tmp_path, _cfg(compress=True))
+        plain, packed = tmp_path / "Si2p.h5", tmp_path / "Si2p_compressed.h5"
+        victim = packed if compress else plain
+        other = plain if compress else packed
+        victim.write_bytes(other.read_bytes())  # the wrong form under this name
+        before = _sha(victim)
+        with pytest.raises(ValueError, match="already exists"):
+            import_file(src, tmp_path, _cfg(compress=True))
+        assert _sha(victim) == before
+
+
+class TestTheRegionCountIsChecked:
+    def test_a_count_smaller_than_the_input_holds_is_not_believed(self, tmp_path):
+        f = _vms(tmp_path / "run.vms", {"Survey": 100.0, "Wide": 900.0})
+        first = import_file(
+            f, tmp_path, ImportConfig(element="Survey", compress=False, region_index=0)
+        ).output_path
+        with h5py.File(first, "a") as h:
+            h["misc/source_n_regions"][...] = 1
+        before = _sha(first)
+
+        with pytest.warns(RegionImportWarning, match="region 0"):
+            paths = ensure_h5(f)
+
+        # The file is neither taken as the whole conversion nor replaced.
+        assert first not in paths and _sha(first) == before
+        assert [(_source(p)[1], _level(p)) for p in paths] == [(1, 900.0)]
+
+    def test_an_output_without_a_count_is_not_replaced(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (out,) = ensure_h5(src)
+        with h5py.File(out, "a") as h:
+            del h["misc/source_n_regions"]
+        before = _sha(out)
+        with pytest.raises(ValueError, match="already exists"):
+            ensure_h5(src)
+        with pytest.raises(ValueError, match="already exists"):
+            import_file(src, tmp_path, _cfg())
+        assert _sha(out) == before

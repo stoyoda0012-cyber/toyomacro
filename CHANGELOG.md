@@ -85,9 +85,10 @@ archived on Zenodo for a citable DOI.
 - **`import_file` replaces an existing file only when it is the earlier
   output of the same input.** It used to write over whatever stood at
   the output name. Now every output records the input's file name,
-  region index, a content identifier (its size and a hash of its first
-  and last MiB; no path) and the number of regions it held, and an
-  existing file is replaced only if all of these match; otherwise
+  region index, a content identifier (its size and SHA-256; no path),
+  the number of regions it held and whether it is the plain file or the
+  compressed copy, and an existing file is replaced only if all of
+  these match; otherwise
   `ValueError` is raised before anything is written. That covers the
   input itself (an HDF5 input can share its name with the output), a
   PEAK or other instrument HDF5 file, the output of another input with
@@ -97,8 +98,8 @@ archived on Zenodo for a citable DOI.
   `compress=True` the `_compressed` name is checked in the same way
   before the plain file is started. An output that does not record its
   input, as one made by an earlier version does not, or whose
-  `/provenance` lacks an integer `source_region_index`, is not replaced
-  either: remove it or choose another output directory. A new keyword
+  `/provenance` lacks an integer `source_region_index` or the form of
+  the file, is not replaced either: remove it or choose another output directory. A new keyword
   `reserved` names further paths the output must not take, and is
   updated with the paths the call writes.
 - **`import_file` writes under temporary names and renames when
@@ -108,7 +109,9 @@ archived on Zenodo for a citable DOI.
   file of zeros. The plain and compressed files are now written to
   hidden temporary files beside them and take their final names only when
   complete; on failure the earlier outputs stay as they were and no
-  temporary file is left. A failed compression still returns the plain
+  temporary file is left. That holds for the renames too: if the
+  compressed copy cannot take its name, the plain file that already did
+  gives it back to the earlier one. A failed compression still returns the plain
   file, as before.
 - **`import_folder` no longer lets one input replace another's
   output.** PEAK writes one measurement as `.h5`, `.ibw` and `.vms`
@@ -124,14 +127,17 @@ archived on Zenodo for a citable DOI.
   enough, so a PEAK `x.h5` newer than `x.ibw`, the output of `x.ibw`
   when `x.vms` was asked for, or the output of a same-named file in
   another directory was returned as the converted file. Now the files
-  must record this input (name and content identifier), be no older than
-  it, be of the form asked for (plain, or compressed with
-  `compress=True`) and cover every region the input holds; a region
-  that is missing is converted rather than skipped, and the files are
-  returned in region order. When the name is taken by another input's
+  must record this input (name, content identifier and the number of
+  regions the input really holds), be no older than it and be of the
+  form asked for (plain, or compressed with `compress=True`, as the file
+  records it). They are taken region by region: a region without such a
+  file is converted, and one that has it is left alone, so fit results
+  saved in it are kept. The files are returned in region order. The
+  input is now parsed and hashed on every call, also when everything is
+  already converted. When the name is taken by another input's
   output, the conversion fails with `ValueError`. Converted files made by
   an earlier version record neither the content identifier nor the
-  region count, so they are no longer reused: the next `ensure_h5` on
+  form, so they are no longer reused: the next `ensure_h5` on
   their input raises `ValueError` until they are removed or another
   output directory is given.
 - **Regions of one file are numbered apart without regard to case, and
