@@ -66,6 +66,10 @@ def _is_compressed(path) -> bool:
         return "specdata_uint16" in h
 
 
+def _compressed_name_of(path) -> str:
+    return path.stem + "_compressed" + path.suffix
+
+
 def _sha(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -671,3 +675,108 @@ class TestImportsFromDataHandedIn:
         with pytest.raises(ValueError, match="no region count"):
             import_file(src, tmp_path, _cfg(), data=self._data(src))
         assert _sha(out) == before
+
+    @pytest.mark.parametrize("compress", [False, True])
+    def test_with_a_reader_too_it_is_not_made_again_by_ensure_h5(self, tmp_path, compress):
+        from toyomacro.io.readers.base_reader import create_reader
+
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        reader = create_reader(src)
+        out = import_file(src, tmp_path, _cfg(), reader=reader, data=reader.read(0)).output_path
+        with h5py.File(out, "a") as h:  # a fit result saved since
+            h["fitpara"][0, 0, 0] = 42.125
+        before = _sha(out)
+
+        # Which region of the reader the data is was not checked, so the
+        # file is not the conversion of a region, and is not written over.
+        with pytest.raises(ValueError, match="no region count"):
+            ensure_h5(src, compress=compress)
+        with pytest.raises(ValueError, match="no region count"):
+            import_file(src, tmp_path, _cfg(compress), reader=reader)
+
+        assert _sha(out) == before and _names(tmp_path) == ["Si2p.h5", "Si2p.ibw"]
+        # Control: the same kind of import still replaces its own output.
+        again = import_file(src, tmp_path, _cfg(), reader=reader, data=reader.read(0))
+        assert again.output_path == out and again.n_regions == 1
+
+
+class TestAnInstrumentFileIsNeverAConvertedFile:
+    def test_also_when_it_carries_the_record_of_one(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (out,) = ensure_h5(src)
+        with h5py.File(out, "a") as h:  # the marks of a PEAK spectrum file
+            h.attrs["vendor"] = np.bytes_("Scienta Omicron")
+            h.attrs["type"] = np.bytes_("Spectrum")
+            h["acquisition/spectrum/data/data"] = np.zeros((3, N_E), np.float32)
+        before = _sha(out)
+
+        with pytest.raises(ValueError, match="PEAK measurement file"):
+            ensure_h5(src)
+        assert _sha(out) == before and _names(tmp_path) == ["Si2p.h5", "Si2p.ibw"]
+
+
+class TestTheInputsTimestampIsNotItsIdentity:
+    """A copied, restored or touched input is the same input: its content says so."""
+
+    def _later(self, src):
+        src.write_bytes(src.read_bytes())  # the same bytes, written again
+        later = max(p.stat().st_mtime for p in src.parent.iterdir()) + 10
+        os.utime(src, (later, later))
+
+    def _fit(self, packed) -> float:
+        from toyomacro.io.compression import decode_fitpara_from_h5
+
+        with h5py.File(packed, "r") as h:
+            return float(decode_fitpara_from_h5(h)[0, 0, 0])
+
+    def test_a_fitted_plain_file_outlives_a_newer_input(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (plain,) = ensure_h5(src)
+        with h5py.File(plain, "a") as h:
+            h["fitpara"][0, 0, 0] = 42.125
+        kept = _sha(plain)
+        self._later(src)
+
+        assert ensure_h5(src) == [plain] and _sha(plain) == kept
+        (packed,) = ensure_h5(src, compress=True)
+        assert _sha(plain) == kept and _is_compressed(packed)
+        assert self._fit(packed) == pytest.approx(42.125, abs=0.01)
+
+    def test_a_copy_of_an_earlier_conversion_stays_refused(self, tmp_path):
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (plain,) = ensure_h5(src)
+        with h5py.File(plain, "a") as h:
+            h["fitpara"][0, 0, 0] = 42.125
+        (packed,) = ensure_h5(src, compress=True)
+        import_file(src, tmp_path, _cfg())  # the plain file alone, again
+        kept = _sha(packed)
+        with pytest.raises(ValueError, match="an earlier conversion"):
+            ensure_h5(src, compress=True)
+        self._later(src)
+
+        with pytest.raises(ValueError, match="an earlier conversion"):
+            ensure_h5(src, compress=True)
+        assert _sha(packed) == kept
+        assert self._fit(packed) == pytest.approx(42.125, abs=0.01)
+
+
+class TestCompressedNamesOfRegionsConvertedEarlier:
+    def test_a_copy_does_not_take_another_regions_name(self, tmp_path, recwarn):
+        # The compressed copy of "Survey" would be named as the plain file
+        # of "Survey_compressed" is.
+        f = _vms(tmp_path / "compressed.vms", {"Survey": 100.0, "Survey_compressed": 900.0})
+        plain = ensure_h5(f)
+        assert _compressed_name_of(plain[0]) == plain[1].name
+        kept = [_sha(p) for p in plain]
+
+        packed = ensure_h5(f, compress=True)
+
+        assert not recwarn.list
+        assert len(packed) == 2 and all(_is_compressed(p) for p in packed)
+        assert [_source(p)[1] for p in packed] == [0, 1]
+        assert [_sha(p) for p in plain] == kept
+        outputs = [p for p in tmp_path.iterdir() if p.suffix == ".h5"]
+        assert len(outputs) == 4 and len({p.name.casefold() for p in outputs}) == 4
+        assert all(p.name.endswith("_compressed.h5") for p in packed)
+        assert ensure_h5(f, compress=True) == packed and ensure_h5(f) == plain
+        assert [_sha(p) for p in plain] == kept

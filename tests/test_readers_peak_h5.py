@@ -262,6 +262,98 @@ class TestMetadata:
         assert data.metadata.energy_scale == "Kinetic"
         np.testing.assert_allclose(data.energy, _energy(descending=False), rtol=0, atol=1e-12)
 
+    def test_three_dimensional_data_is_refused(self, tmp_path):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            group = h["acquisition/spectrum/data"]
+            del group["data"]
+            group["data"] = np.zeros((2, N_D, N_E), np.float32)
+        with pytest.raises(ValueError, match="3-dimensional data is not supported"):
+            PeakH5Reader(f).read()
+
+    def test_stored_axis_values_are_recorded_as_such(self, tmp_path):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            del h["acquisition/spectrum/data/y_axis"].attrs["delta"]
+        with pytest.warns(ReaderWarning, match="y_axis"):
+            data = PeakH5Reader(f).read()
+        (record,) = [t for t in data.transforms if t.name == "axis_stored_values"]
+        assert record.parameters["axes"] == ["y_axis"]
+        # Read from the scaling, an axis leaves no such record.
+        clean = PeakH5Reader(_peak(tmp_path, name="clean.h5")).read()
+        assert "axis_stored_values" not in [t.name for t in clean.transforms]
+
+
+class TestEnergyAxisStatements:
+    """The energy mode, the axis label and the axis unit are read together."""
+
+    AXIS = "acquisition/spectrum/data/x_axis"
+    MODE = "acquisition/spectrum_definition/energy_mode"
+
+    @pytest.mark.parametrize("mode, label", [("Kinetic", "Binding Energy"),
+                                             ("Binding", "Kinetic Energy")])
+    def test_a_label_that_contradicts_the_energy_mode_is_refused(self, tmp_path, mode, label):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            del h[self.MODE]
+            h[self.MODE] = np.bytes_(mode)
+            h[self.AXIS].attrs["label"] = np.bytes_(label)
+        with pytest.raises(ValueError, match="energy mode .* but the energy axis is labelled"):
+            PeakH5Reader(f).read()
+        # The importer cannot then convert the axis the wrong way.
+        with pytest.raises(ValueError, match="energy axis is labelled"):
+            import_file(f, tmp_path / "out", ImportConfig(
+                element="Si2p", compress=False, energy_scale="BE", excitation_energy=1486.7))
+
+    @pytest.mark.parametrize("scale", ["Binding", "Kinetic"])
+    def test_without_an_energy_mode_the_label_is_used(self, tmp_path, scale, recwarn):
+        f = _peak(tmp_path, energy_mode=scale)
+        with h5py.File(f, "r+") as h:
+            del h[self.MODE]
+        data = PeakH5Reader(f).read()
+        assert data.metadata.energy_scale == scale
+        assert not [w for w in recwarn.list if issubclass(w.category, ReaderWarning)]
+
+    def test_with_neither_the_axis_is_kinetic_and_that_is_reported(self, tmp_path):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            del h[self.MODE]
+            h[self.AXIS].attrs["label"] = np.bytes_("Energy")
+        with pytest.warns(ReaderWarning, match="energy mode not stated"):
+            data = PeakH5Reader(f).read()
+        assert data.metadata.energy_scale == "Kinetic"
+
+    @pytest.mark.parametrize("unit, factor", [("meV", 1e-3), ("keV", 1e3), ("eV", 1.0)])
+    def test_the_axis_is_returned_in_ev(self, tmp_path, unit, factor):
+        f = _peak(tmp_path, energy=_energy() / factor)
+        with h5py.File(f, "r+") as h:
+            h[self.AXIS].attrs["units"] = np.bytes_(unit)
+        data = PeakH5Reader(f).read()
+        np.testing.assert_allclose(data.energy, _energy(), rtol=1e-12)
+        records = [t for t in data.transforms if t.name == "energy_unit_conversion"]
+        if unit == "eV":
+            assert not records
+        else:
+            assert records[0].parameters == {"from": unit, "to": "eV", "factor": factor}
+
+    @pytest.mark.parametrize("unit", ["MeV", "nm", "1/cm", "ev"])
+    def test_an_energy_unit_that_is_not_known_is_refused(self, tmp_path, unit):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            h[self.AXIS].attrs["units"] = np.bytes_(unit)
+        with pytest.raises(ValueError, match="energy axis unit"):
+            PeakH5Reader(f).read()
+
+    def test_an_axis_without_a_unit_is_taken_as_ev_and_that_is_reported(self, tmp_path):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            del h[self.AXIS].attrs["units"]
+        with pytest.warns(ReaderWarning, match="states no unit"):
+            data = PeakH5Reader(f).read()
+        np.testing.assert_allclose(data.energy, _energy(), rtol=0, atol=1e-12)
+
+
+class TestMetadataDefaults:
     def test_unstated_settings_are_none_not_zero(self, tmp_path):
         f = _peak(tmp_path, excitation_energy=None, pass_energy=None, loop_count=None,
                   start_time=None)

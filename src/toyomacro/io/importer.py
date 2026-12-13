@@ -118,8 +118,8 @@ class _RecordedSource:
     compressed: bool  # written as the compressed copy rather than the plain file
     conversion: str  # one identifier per import; the compressed copy shares it
     fingerprint: str | None  # see _source_fingerprint; None if not recorded
-    n_regions: int | None  # regions the reader found; 0 = imported without a
-    # reader, so not known; None if not recorded
+    n_regions: int | None  # regions the reader found; 0 = imported from data
+    # handed in, so not known; None if not recorded
     reader_region: int | None  # index the reader gave the region (0..n-1);
     # None if it was imported from data handed in
 
@@ -246,9 +246,9 @@ def _check_output_target(
     An existing file is replaced only when it records the same input file
     name, region index, content identifier and region count, and is of
     the same form (the plain file, or the compressed copy). ``n_regions``
-    is 0 for an import without a reader, which so replaces only the
-    output of another such import: a count that is merely missing is not
-    taken for one. Anything else at that path
+    is 0 for an import from data handed in (with or without a reader),
+    which so replaces only the output of another such import: a count
+    that is merely missing is not taken for one. Anything else at that path
     is someone else's data: the input itself, an instrument's file, the
     output of another input (also one of the same name in another
     directory), an output whose source cannot be told, or a link to a file
@@ -362,21 +362,29 @@ def _publish(files: list[tuple[Path, Path]], temps: list[Path]) -> None:
         raise
 
 
-def _compress_existing(plain: Path, input_path: Path, reserved: set[Path] | None = None) -> Path:
+def _compress_existing(
+    plain: Path, input_path: Path, taken: set[str] | None = None
+) -> Path:
     """Write the compressed copy of the converted file ``plain`` beside it.
 
     ``plain`` is only read: fit results saved in it since the import are
     kept, and go into the copy. A name held by anything but an earlier
     compressed copy of the same conversion is refused (``ValueError``).
+    ``taken`` holds the case-folded names of the other regions' files;
+    the copy is numbered past them ("x_2_compressed.h5"), as a region's
+    name is at import, and its name is added.
     If the compression itself fails, ``plain`` is returned, as
     :func:`import_file` returns the plain file then.
     """
     from toyomacro.io.compression import compress_h5_file_streaming
 
     rec = _recorded_source(plain)
-    target = _compressed_name(plain)
+    target, k = _compressed_name(plain), 1
+    while taken is not None and target.name.casefold() in taken:
+        k += 1
+        target = _compressed_name(plain.with_name(f"{plain.stem}_{k}{plain.suffix}"))
     _check_output_target(
-        target, input_path, rec.region, rec.fingerprint, rec.n_regions, True, reserved)
+        target, input_path, rec.region, rec.fingerprint, rec.n_regions, True, None)
     held = _recorded_source(target) if target.exists() else None
     if held is not None and held.conversion != rec.conversion:
         raise ValueError(
@@ -384,8 +392,8 @@ def _compress_existing(plain: Path, input_path: Path, reserved: set[Path] | None
             f"an earlier conversion than {plain.name!r}; remove it or choose "
             "another output directory"
         )
-    if reserved is not None:
-        reserved.add(target.resolve())
+    if taken is not None:
+        taken.add(target.name.casefold())
     tmp = _temp_name(target)
     temps = [tmp]
     try:
@@ -616,7 +624,10 @@ def import_file(
             for example after :meth:`RawSpectrumData.declare`. Takes the
             place of reading (``config.region_index`` is then unused, and
             without ``reader`` the file is not parsed again, so
-            ``ImportResult.n_regions`` is None). It must have been read
+            ``ImportResult.n_regions`` is None). The output is recorded
+            as made from data handed in, also when ``reader`` is given:
+            it is replaced only by another such import, and
+            :func:`ensure_h5` neither reuses nor replaces it. It must have been read
             from ``input_path``; this is not checked. Pass the data rather
             than only the reader to keep a declaration: some readers
             return a new object on every read.
@@ -716,8 +727,11 @@ def import_file(
     if config.compress:
         targets.append(_compressed_name(output_path))
     fingerprint = _source_fingerprint(input_path)
-    # 0: imported from data handed in without a reader, so not known.
-    n_regions = int(reader.n_regions) if reader is not None else 0
+    # 0: imported from data handed in. A reader passed along with it does
+    # not say which of its regions the data is, so the output is not
+    # recorded as the conversion of one: an import through a reader would
+    # otherwise replace it without ensure_h5 ever having found it.
+    n_regions = int(reader.n_regions) if raw_from_reader else 0
     reader_region = config.region_index if raw_from_reader else None
     for k, target in enumerate(targets):
         _check_output_target(
@@ -996,9 +1010,11 @@ def _find_existing_h5(
 
     A file counts only if it records this input (file name, content
     identifier and the number of regions the reader finds in it) and the
-    index the reader gave its region, is not older than the input, and is
-    of the requested form (plain, or the compressed copy when
-    ``compress``). The names are not used, so "O1s.txt" cannot match
+    index the reader gave its region, and is of the requested form
+    (plain, or the compressed copy when ``compress``). Modification times
+    are not used: an input copied, restored or written again with the
+    same content is the same input, and a file that holds fit results
+    must not be converted again because of it. The names are not used, so "O1s.txt" cannot match
     "O1s_arpes.h5" and a file of the same name in another directory
     cannot match at all. An output that does not record these (one made
     by an older version, or from data handed to ``import_file``) is not
@@ -1011,20 +1027,18 @@ def _find_existing_h5(
     Returns:
         The file for each region that has one, by the reader's region index.
     """
-    source_mtime = source_path.stat().st_mtime
     fingerprint: str | None = None
 
     found: dict[bool, dict[int, tuple[Path, str]]] = {False: {}, True: {}}
     for h5_file in sorted(output_dir.glob("*.h5")):
-        if _same_existing_file(h5_file, source_path):
-            continue
+        if _same_existing_file(h5_file, source_path) or is_peak_h5(h5_file):
+            continue  # the input itself, or an instrument's file whatever it records
         rec = _recorded_source(h5_file)
         if (
             rec is None
             or rec.name != source_path.name
             or rec.reader_region is None
             or rec.n_regions != n_regions
-            or h5_file.stat().st_mtime < source_mtime
         ):
             continue
         if fingerprint is None:  # hashed only once a file claims this name
@@ -1070,8 +1084,15 @@ def ensure_h5(
       spectrum file, which is an instrument file and is converted
     - Raw formats (.pxt, .ibw, .txt, .vms, .npl) are auto-converted
     - Previously converted files are reused, region by region, when they
-      record this input, its region count and the requested form; only a
-      region without such a file is converted
+      record this input (by content, not by modification time), its
+      region count and the requested form; only a region without such a
+      file is converted
+    - A compressed copy is a copy of the plain file as it was when the
+      copy was made. It is told from the copy of an earlier conversion,
+      which is refused (``ValueError`` for a single-region input; in a
+      multi-region input that region is left out with a
+      :class:`RegionImportWarning`), but fit results saved in the plain
+      file afterwards are not carried into a copy that already exists
     - Multi-region files produce one .h5 per region; a region that fails
       to import is left out with a :class:`RegionImportWarning`
 
@@ -1143,7 +1164,13 @@ def ensure_h5(
     # the compressed copy of each region counts as well.
     results: list[Path] = []
     used: set[str] = set()
+    # Names files of this input hold, or get in this call: the compressed
+    # copy of a plain file is numbered past them (the copy of "Survey" in
+    # "compressed.vms" would be named as the plain file of
+    # "Survey_compressed" is).
+    taken: set[str] = set()
     for path in (*existing.values(), *plain.values()):
+        taken.add(path.name.casefold())
         used.add(path.name.casefold())
         used.add(_compressed_name(path).name.casefold())
     for i in range(n_regions):
@@ -1154,7 +1181,8 @@ def ensure_h5(
         base = _safe_name(rname)
         try:
             if i in plain:
-                results.append(_compress_existing(plain[i], filepath))
+                results.append(_compress_existing(plain[i], filepath, taken))
+                used |= taken
                 continue
 
             # Per-region element: detect from region name
@@ -1170,6 +1198,7 @@ def ensure_h5(
                 k += 1
                 region_suffix = f"{base}_{k}"
             used.update(names)
+            taken.update(names)
 
             config = ImportConfig(
                 element=region_element,

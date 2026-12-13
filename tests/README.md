@@ -1,11 +1,11 @@
 # Test inventory
 
-This suite has **2,924 automated tests** across **108 files**, in two
+This suite has **2,945 automated tests** across **108 files**, in two
 locations:
 
 | Location | Scope | Files | Tests |
 |---|---|--:|--:|
-| `tests/` | Library body — lineshapes, backgrounds, templates, I/O, quantification, meta | 70 | 1,761 |
+| `tests/` | Library body — lineshapes, backgrounds, templates, I/O, quantification, meta | 70 | 1,782 |
 | `src/toyomacro/voigtfit/tests/` | VoigtFit engine — solvers, encoders, information theory | 38 | 1,163 |
 
 Every test here runs on a plain `pip install` (no GUI or instrument
@@ -21,7 +21,7 @@ values to copy in, when one of them drifts.
 Tests fall into two purposes. The distinction matters when deciding
 what to run:
 
-- **Contract / regression** (2,492 tests, 85%) — guarantee the library
+- **Contract / regression** (2,513 tests, 85%) — guarantee the library
   behaves correctly: lineshape math, background algorithms, solver
   routing, file readers, template conversion, and the reference-data
   tables. Fast, deterministic.
@@ -49,7 +49,7 @@ pytest -k "not gvrt and not si2p and not encoder and not roundtrip and not multi
 Twelve of the tests counted on this page assert a wall-clock rate or an
 elapsed time, so they fail on hardware slower than the machine their
 thresholds were set on rather than on a defect. They carry the `perf`
-marker; `pytest -m "not perf"` drops them and leaves 2,912. Marking
+marker; `pytest -m "not perf"` drops them and leaves 2,933. Marking
 changes nothing about what is collected, so every count here still
 holds.
 
@@ -98,7 +98,7 @@ numerical source, commit it first and then regenerate, so that
 cannot check `source_commit` and skips that one test; the source digest
 and the bytes are checked everywhere.
 
-## Library body — `tests/` (1,761)
+## Library body — `tests/` (1,782)
 
 ### Claim guards — noise model, versions, backends, comparisons (180)
 | Tests | File | Guards |
@@ -157,13 +157,13 @@ and the bytes are checked everywhere.
 | 4 | `test_example_data.py` | `examples/data/` generator reproduces the shipped file |
 | 2 | `test_gvrt_cli.py` | `gvrt` CLI subcommand (smoke) |
 
-### I/O & readers (306)
+### I/O & readers (327)
 | Tests | File | Guards |
 |--:|---|---|
 | 68 | `test_readers.py` | Format detection + reader factory (`.pxt` / `.vms` / `.npl`) |
 | 38 | `test_readers_synthetic.py` | Reader behaviour on synthetic files — runs without local instrument data |
-| 42 | `test_readers_peak_h5.py` | Scienta Omicron PEAK `.h5` on synthetic files: told apart from Toyomacro's own HDF5 by content, not extension; image returned energy-first with the stored orientation and the transposition recorded; both axes are channel centres (`offset + delta * i`), not the stored datasets half a step away, and a file without that scaling is read with a warning; detector role from the axis unit; unstated or zero settings stay unknown; intensity labelled as the file labels it; `ensure_h5` and `import_folder` convert PEAK files, leave other HDF5 alone, never take a neighbouring instrument file for their output, never overwrite the input or another PEAK file, and do not let two exports of one measurement replace each other in a batch; vendor and type alone do not make a PEAK file |
-| 47 | `test_import_overwrite_guard.py` | The importer replaces an existing file only when it records the same input file name, region index and content identifier: an instrument HDF5, a link at the `_compressed` name, the output of another input, a same-named file from another directory, a changed input, and an output without a usable record (no provenance, missing or non-integer region index, no content identifier) are left byte-for-byte as they were and the import fails before writing, also for an input that differs from the recorded one in a single value far from both ends of the file, a file of the other form (plain or compressed copy) under the name, and a region count the input does not have; names differing only in case, and a plain output meeting another's `_compressed` copy, keep the first input in a batch and number regions apart; a failed spectrum write, compression or rename (also of the second of two files) leaves the earlier outputs intact and no temporary file behind; `ensure_h5` reuses files only for the input, region set and form (plain or compressed) asked for, converts only a region that is missing, so a region converted earlier keeps the fit results saved in it, tells the compressed copy by its record even when its spectra do not fit 16 bits (whoever ran the compression), makes the compressed copy of a region from its plain file without importing that again, does not hand out a compressed copy older than the plain file's conversion, and returns the same regions on a second call when a VAMAS file starts with a block the reader skips; a copy of an earlier output that could not be put back after failed renames is kept and named in the error; an import from data handed in replaces only the output of another such import |
+| 57 | `test_readers_peak_h5.py` | Scienta Omicron PEAK `.h5` on synthetic files: told apart from Toyomacro's own HDF5 by content, not extension; image returned energy-first with the stored orientation and the transposition recorded; both axes are channel centres (`offset + delta * i`), not the stored datasets half a step away, and a file without that scaling is read with a warning and a record of which axes hold stored values; three-dimensional data refused; an energy axis label that contradicts the energy mode refused, the label used when the mode is missing; the energy axis converted from meV or keV to eV with a record, an unknown unit refused and a missing one reported; detector role from the axis unit; unstated or zero settings stay unknown; intensity labelled as the file labels it; `ensure_h5` and `import_folder` convert PEAK files, leave other HDF5 alone, never take a neighbouring instrument file for their output, never overwrite the input or another PEAK file, and do not let two exports of one measurement replace each other in a batch; vendor and type alone do not make a PEAK file |
+| 53 | `test_import_overwrite_guard.py` | The importer replaces an existing file only when it records the same input file name, region index and content identifier: an instrument HDF5, a link at the `_compressed` name, the output of another input, a same-named file from another directory, a changed input, and an output without a usable record (no provenance, missing or non-integer region index, no content identifier) are left byte-for-byte as they were and the import fails before writing, also for an input that differs from the recorded one in a single value far from both ends of the file, a file of the other form (plain or compressed copy) under the name, and a region count the input does not have; names differing only in case, and a plain output meeting another's `_compressed` copy, keep the first input in a batch and number regions apart; a failed spectrum write, compression or rename (also of the second of two files) leaves the earlier outputs intact and no temporary file behind; `ensure_h5` reuses files only for the input, region set and form (plain or compressed) asked for, converts only a region that is missing, so a region converted earlier keeps the fit results saved in it, tells the compressed copy by its record even when its spectra do not fit 16 bits (whoever ran the compression), makes the compressed copy of a region from its plain file without importing that again, does not hand out a compressed copy older than the plain file's conversion, and returns the same regions on a second call when a VAMAS file starts with a block the reader skips; a copy of an earlier output that could not be put back after failed renames is kept and named in the error; an import from data handed in, with or without a reader, replaces only the output of another such import and is not made again by `ensure_h5`; a newer time stamp on an input of unchanged content neither has a fitted file converted again nor lets a compressed copy of an earlier conversion be replaced; the compressed copy of a region converted earlier is numbered past another region's file name; a file with the marks of a PEAK spectrum file is not reused as a converted file whatever it records |
 | 33 | `test_vamas_iso.py` | VAMAS read by ISO 14976 counts, not line positions: variable comments, empty fields, every corresponding variable; 1e37 and two-digit years left unknown; a transmission curve in the file is not taken as applied; out-of-scope blocks (AES diff included) listed with a reason; unsupported modes, sputter-ion techniques, inclusion lists, broken or inconsistent counts and lines left after the last block stop the file without echoing comment text; a retard ratio is not a pass energy; comments never reach HDF5; `ensure_h5` writes one file per block even when names normalise alike, keeps names inside the output directory, and warns about a region it could not import; the 15 public files of Zenodo 7074887 when a local copy is present |
 | 38 | `test_provenance_round_trip.py` | Schema 1.1 round trip: a value the file states comes back confirmed, an unknown stays unknown (no structural default stored), a user declaration comes back with its origin and history, a 1.0 group gains no facts, and every stored series comes back exactly on the file's own axis through import, compression, repack and the streaming writer; reusing a reader keeps the file's axis; declarations are checked before anything changes; an inferred "no curve" is marked inferred; an unknown origin on disk is dropped; series keep file order past ten; a declaration on a PXT region reaches the file through `data=`; declaring no curve clears its variable; a value that cannot be stored warns; `data=` does not parse the file again; a reader for another file is refused |
 | 33 | `test_provenance_schema.py` | HDF5 provenance layout, versioning, and legacy-file fallback |

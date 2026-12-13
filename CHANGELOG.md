@@ -28,7 +28,19 @@ archived on Zenodo for a citable DOI.
     half a step away; the centres are what PEAK writes to the `.ibw`,
     `.csv` and `.vms` exports of the same spectrum. A file without
     usable `offset` / `delta` / `count` is read from the stored values
-    with a `ReaderWarning`.
+    with a `ReaderWarning`, and the axes read that way are recorded
+    in the transform history (`axis_stored_values`), so the converted
+    file says so too.
+  - The energy axis is returned in eV. Its unit is read from the axis:
+    `meV` and `keV` are converted (recorded as
+    `energy_unit_conversion`), any other unit raises `ValueError`, and
+    an axis without a unit is taken as eV with a `ReaderWarning`.
+  - Whether the axis is binding or kinetic energy is stated twice in
+    the file, by `energy_mode` and by the label of the axis. If the two
+    contradict each other the file is refused (`ValueError`): the
+    importer converts the axis by this statement. If `energy_mode` is
+    missing, the label is used; with neither, the axis is taken as
+    kinetic energy with a `ReaderWarning`.
   - The second dimension is `"emission_angle"` when its axis unit is
     `deg`, `"position"` when it is `mm`, otherwise `"unknown"`.
   - Excitation energy, pass energy, lens mode and loop count are taken
@@ -102,8 +114,9 @@ archived on Zenodo for a citable DOI.
   the file, is not replaced either: remove it or choose another output directory. A new keyword
   `reserved` names further paths the output must not take, and is
   updated with the paths the call writes. An import from data handed
-  in without a reader (`data=`) knows no region count and records that;
-  it replaces only the output of another such import, and an import
+  in (`data=`, with or without `reader=`) records no region count: a
+  reader passed along does not say which of its regions the data is. It
+  replaces only the output of another such import, and an import
   through a reader does not replace its output.
 - **`import_file` writes under temporary names and renames when
   complete.** A write or compression that failed partway used to leave a
@@ -133,7 +146,7 @@ archived on Zenodo for a citable DOI.
   when `x.vms` was asked for, or the output of a same-named file in
   another directory was returned as the converted file. Now the files
   must record this input (name, content identifier and the number of
-  regions the input really holds), be no older than it and be of the
+  regions the input really holds) and be of the
   form asked for (plain, or compressed with `compress=True`, as the file
   records it). They are taken region by region, by the index the
   reader gives the region (in a VAMAS file whose first block is skipped
@@ -145,7 +158,20 @@ archived on Zenodo for a citable DOI.
   compressed copy from an earlier conversion than the plain file beside
   it (left when a later import could not compress, say) is not
   returned, and not replaced: `ValueError` asks for it to be removed.
-  The files are returned in region order. The
+  In a multi-region input that region is instead left out with a
+  `RegionImportWarning` and the others are returned. The conversion a
+  copy belongs to is all that is compared: fit results saved in the
+  plain file after its compressed copy was made are not carried into
+  that copy, which is returned as it is. When the usual name of a
+  region's copy is the name of another region's file (the copy of
+  `Survey` in `compressed.vms` and the plain file of
+  `Survey_compressed`), the copy is numbered
+  (`..._2_compressed.h5`). Modification times are no longer compared:
+  an input that was copied, restored or written again with the same
+  content finds its converted files, where a newer time stamp used to
+  have them converted again and the fit results in them lost; an input
+  whose content changed does not match them at all. The files are
+  returned in region order. The
   input is now parsed and hashed on every call, also when everything is
   already converted. When the name is taken by another input's
   output, the conversion fails with `ValueError`. Converted files made by

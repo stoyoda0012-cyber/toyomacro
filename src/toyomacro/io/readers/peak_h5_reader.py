@@ -19,6 +19,14 @@ files of root ``version`` 5 by comparing the four exports of the same
 spectra; it is a property of those files, not of a published format
 description.
 
+The energy axis says what it is in its own attributes: ``units`` (``eV``
+in the files examined) and ``label`` ("Binding Energy"), beside the
+``energy_mode`` of the spectrum definition. The reader returns the axis
+in eV, converting ``meV`` and ``keV`` and refusing any other unit, and
+refuses a file whose label and energy mode name different scales. Only
+``eV`` with a matching label has been seen in a measured file; the
+other cases are handled as written here, not as observed.
+
 The layout read here is the one found in files whose root ``version`` is
 5. Other versions are read the same way as long as the datasets named
 below exist; a file that lacks them raises ``ValueError`` rather than
@@ -152,13 +160,31 @@ def _axis_names(group: h5py.Group, data: h5py.Dataset) -> tuple[str, ...]:
     )
 
 
-def _axis_values(axis: h5py.Dataset, name: str, source: str) -> np.ndarray:
+# Energy axis units the reader converts to eV. Matched as written: "meV"
+# and "MeV" differ only in case.
+_EV_PER_UNIT = {"eV": 1.0, "meV": 1e-3, "keV": 1e3}
+
+
+def _stated_scale(text: str | None) -> str | None:
+    """"Binding" or "Kinetic" if ``text`` names one of the two, else None."""
+    lowered = (text or "").lower()
+    binding, kinetic = "binding" in lowered, "kinetic" in lowered
+    if binding == kinetic:
+        return None
+    return "Binding" if binding else "Kinetic"
+
+
+def _axis_values(axis: h5py.Dataset, name: str, source: str) -> tuple[np.ndarray, bool]:
     """Channel centres of an axis: ``offset + delta * i`` from its attributes.
 
     The stored values sit half a step from the centres (see the module
     docstring). They are used only when the attributes are missing or do
     not describe the dataset, and that is reported, because the axis is
     then shifted by half a step against PEAK's other exports.
+
+    Returns:
+        The values, and whether they are the centres (False: the stored
+        values were used).
     """
     stored = np.asarray(axis[()], dtype=np.float64)
     attrs = axis.attrs
@@ -167,14 +193,14 @@ def _axis_values(axis: h5py.Dataset, name: str, source: str) -> np.ndarray:
         delta = coerce_optional_float(_to_python(attrs["delta"]), f"{name}@delta", source)
         count = coerce_optional_int(_to_python(attrs["count"]), f"{name}@count", source)
         if offset is not None and delta is not None and delta != 0 and count == stored.shape[0]:
-            return offset + delta * np.arange(count, dtype=np.float64)
+            return offset + delta * np.arange(count, dtype=np.float64), True
     warnings.warn(
         f"{source}: '{name}' has no usable offset/delta/count; its stored values are "
         "used, which in PEAK files lie half a step from the channel centres",
         ReaderWarning,
         stacklevel=4,
     )
-    return stored
+    return stored, False
 
 
 def _parse_start_time(value: Any, source: str) -> datetime | None:
@@ -263,14 +289,20 @@ class PeakH5Reader(BaseReader):
             stored = np.asarray(dataset[()])
             original_shape = tuple(int(n) for n in stored.shape)
             original_dtype = stored.dtype
-            energy = _axis_values(group[_ENERGY_AXIS], _ENERGY_AXIS, src)
+            energy, centred = _axis_values(group[_ENERGY_AXIS], _ENERGY_AXIS, src)
+            stored_axes = [] if centred else [_ENERGY_AXIS]
+            energy_attrs = group[_ENERGY_AXIS].attrs
+            energy_unit = _to_python(energy_attrs["units"]) if "units" in energy_attrs else None
+            energy_label = _to_python(energy_attrs["label"]) if "label" in energy_attrs else None
             intensity_unit = _to_python(dataset.attrs["units"]) if "units" in dataset.attrs else None
 
             detector_name = next((n for n in names if n != _ENERGY_AXIS), None)
             detector = detector_unit = detector_label = None
             if detector_name is not None:
                 axis = group[detector_name]
-                detector = _axis_values(axis, detector_name, src)
+                detector, centred = _axis_values(axis, detector_name, src)
+                if not centred:
+                    stored_axes.append(detector_name)
                 detector_unit = _to_python(axis.attrs["units"]) if "units" in axis.attrs else None
                 detector_label = _to_python(axis.attrs["label"]) if "label" in axis.attrs else None
 
@@ -278,6 +310,42 @@ class PeakH5Reader(BaseReader):
             root_attrs = {k: _to_python(v) for k, v in f.attrs.items()}
 
         transforms: list[ReaderTransform] = []
+        if stored_axes:
+            transforms.append(
+                ReaderTransform(
+                    name="axis_stored_values",
+                    parameters={"axes": stored_axes},
+                    source="peak_h5_reader",
+                    reason="no usable offset/delta/count: the stored values are used, "
+                           "which lie half a step from the channel centres",
+                )
+            )
+        # The axis is returned in eV. A unit the reader does not know is not
+        # passed on as if it were eV.
+        if energy_unit is None:
+            warnings.warn(
+                f"{src}: the energy axis states no unit; it is taken as eV",
+                ReaderWarning,
+                stacklevel=3,
+            )
+        else:
+            unit_text = str(energy_unit).strip()
+            if unit_text not in _EV_PER_UNIT:
+                raise ValueError(
+                    f"{src}: energy axis unit {unit_text!r} is not supported "
+                    f"(expected one of {', '.join(_EV_PER_UNIT)})"
+                )
+            if unit_text != "eV":
+                energy = energy * _EV_PER_UNIT[unit_text]
+                transforms.append(
+                    ReaderTransform(
+                        name="energy_unit_conversion",
+                        parameters={"from": unit_text, "to": "eV",
+                                    "factor": _EV_PER_UNIT[unit_text]},
+                        source="peak_h5_reader",
+                        reason="unified energy axis in eV",
+                    )
+                )
         energy_dim = names.index(_ENERGY_AXIS)
         if stored.ndim == 1:
             specdata = stored.reshape(-1, 1)
@@ -347,7 +415,19 @@ class PeakH5Reader(BaseReader):
         lens_mode = text(_PATH_LENS_MODE)
         if lens_mode:
             origins["lens_mode"] = "file"
+        # The scale is stated twice, by the energy mode and by the label of
+        # the axis itself. They must not contradict each other: the importer
+        # converts the axis by what is reported here.
         energy_scale = text(_PATH_ENERGY_MODE)
+        label_scale = _stated_scale(str(energy_label) if energy_label is not None else None)
+        mode_scale = _stated_scale(energy_scale)
+        if mode_scale and label_scale and mode_scale != label_scale:
+            raise ValueError(
+                f"{src}: the energy mode is {energy_scale!r} but the energy axis is "
+                f"labelled {str(energy_label)!r}; which scale the axis is on cannot be told"
+            )
+        if not energy_scale and label_scale:
+            energy_scale = label_scale
         if not energy_scale:
             warnings.warn(
                 f"{src}: energy mode not stated; the axis is treated as kinetic energy",
@@ -387,6 +467,10 @@ class PeakH5Reader(BaseReader):
 
         vendor: dict[str, Any] = {k: v for k, v in scalars.items() if k not in consumed}
         vendor.update({f"@{k}": v for k, v in root_attrs.items()})
+        if energy_label is not None:
+            vendor[f"{_DATA_GROUP}/{_ENERGY_AXIS}@label"] = energy_label
+        if energy_unit is not None:
+            vendor[f"{_DATA_GROUP}/{_ENERGY_AXIS}@units"] = energy_unit
         if detector_label is not None:
             vendor[f"{_DATA_GROUP}/{detector_name}@label"] = detector_label
         if detector_unit is not None:
