@@ -34,13 +34,19 @@ archived on Zenodo for a citable DOI.
   - The energy axis is returned in eV. Its unit is read from the axis:
     `meV` and `keV` are converted (recorded as
     `energy_unit_conversion`), any other unit raises `ValueError`, and
-    an axis without a unit is taken as eV with a `ReaderWarning`.
+    an axis without a unit is taken as eV with a `ReaderWarning` and a
+    record of the assumption (`energy_unit_assumed`).
   - Whether the axis is binding or kinetic energy is stated twice in
     the file, by `energy_mode` and by the label of the axis. If the two
     contradict each other the file is refused (`ValueError`): the
     importer converts the axis by this statement. If `energy_mode` is
     missing, the label is used; with neither, the axis is taken as
-    kinetic energy with a `ReaderWarning`.
+    kinetic energy with a `ReaderWarning`. An `energy_mode` that is
+    stated but names neither scale is not passed on: the label is used
+    with a `ReaderWarning`, and without a label that says so the file
+    is refused. `energy_scale` is reported as `"Binding"` or
+    `"Kinetic"` however the file spells it (`binding`, `Binding
+    Energy`).
   - The second dimension is `"emission_angle"` when its axis unit is
     `deg`, `"position"` when it is `mm`, otherwise `"unknown"`.
   - Excitation energy, pass energy, lens mode and loop count are taken
@@ -117,7 +123,20 @@ archived on Zenodo for a citable DOI.
   in (`data=`, with or without `reader=`) records no region count: a
   reader passed along does not say which of its regions the data is. It
   replaces only the output of another such import, and an import
-  through a reader does not replace its output.
+  through a reader does not replace its output. An output of a reader
+  import must also record the index the reader gave its region: one
+  with a region count but no such index is not replaced.
+- **A converted file records the rules its reader read by, and is
+  reused or replaced only under the same rules.** The content of an
+  input does not say how its axes were interpreted, so a file converted
+  before a reader changed (a PEAK energy axis in `meV` read as eV, say)
+  would otherwise be returned as the conversion of that input. Readers
+  carry a new class attribute `reading_rules` (1 by default; 2 for
+  `PeakH5Reader`), `import_file` records it in `/provenance`, and
+  `ensure_h5` and `import_file` raise `ValueError` for an existing file
+  converted under other rules, which is kept: remove it or choose
+  another output directory. A file without the record counts as
+  rules 1.
 - **`import_file` writes under temporary names and renames when
   complete.** A write or compression that failed partway used to leave a
   partly written file at the output name, and the next `ensure_h5`
@@ -166,7 +185,12 @@ archived on Zenodo for a citable DOI.
   region's copy is the name of another region's file (the copy of
   `Survey` in `compressed.vms` and the plain file of
   `Survey_compressed`), the copy is numbered
-  (`..._2_compressed.h5`). Modification times are no longer compared:
+  (`..._2_compressed.h5`). When several compressed copies of a region
+  lie in the directory, the one made from the plain file's conversion
+  is returned as it is, also when a copy of another conversion is
+  newer. The modification time of the input is no longer compared with
+  that of a converted file (among converted files that qualify alike,
+  the newest is still the one taken):
   an input that was copied, restored or written again with the same
   content finds its converted files, where a newer time stamp used to
   have them converted again and the fit results in them lost; an input

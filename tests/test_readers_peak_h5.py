@@ -305,6 +305,37 @@ class TestEnergyAxisStatements:
             import_file(f, tmp_path / "out", ImportConfig(
                 element="Si2p", compress=False, energy_scale="BE", excitation_energy=1486.7))
 
+    @pytest.mark.parametrize("written", ["binding", "BINDING", "Binding Energy"])
+    def test_the_scale_is_reported_in_one_spelling(self, tmp_path, written):
+        # The importer converts by this string; "binding" must not pass as
+        # a scale it does not know.
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            del h[self.MODE]
+            h[self.MODE] = np.bytes_(written)
+        assert PeakH5Reader(f).read().metadata.energy_scale == "Binding"
+
+        result = import_file(f, tmp_path / "out", ImportConfig(
+            element="Si2p", compress=False, energy_scale="KE", excitation_energy=1486.7))
+        with h5py.File(result.output_path, "r") as h:
+            saved = np.asarray(h["specdata"][0], dtype=np.float64)  # the energy row
+            sign = int(np.ravel(h["misc/bindingenergysign"][()])[0])
+        np.testing.assert_allclose(saved, 1486.7 - _energy(), rtol=0, atol=1e-3)
+        assert sign == 0 and result.metadata["energy_scale"] == "Kinetic"
+
+    def test_an_energy_mode_that_names_neither_scale(self, tmp_path):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            del h[self.MODE]
+            h[self.MODE] = np.bytes_("Fixed")
+        # The label says which scale: it is used, and the mode is reported.
+        with pytest.warns(ReaderWarning, match="energy mode 'Fixed' names neither"):
+            assert PeakH5Reader(f).read().metadata.energy_scale == "Binding"
+        with h5py.File(f, "r+") as h:
+            h[self.AXIS].attrs["label"] = np.bytes_("Energy")
+        with pytest.raises(ValueError, match="energy mode 'Fixed' names neither"):
+            PeakH5Reader(f).read()
+
     @pytest.mark.parametrize("scale", ["Binding", "Kinetic"])
     def test_without_an_energy_mode_the_label_is_used(self, tmp_path, scale, recwarn):
         f = _peak(tmp_path, energy_mode=scale)
@@ -351,6 +382,56 @@ class TestEnergyAxisStatements:
         with pytest.warns(ReaderWarning, match="states no unit"):
             data = PeakH5Reader(f).read()
         np.testing.assert_allclose(data.energy, _energy(), rtol=0, atol=1e-12)
+        (record,) = [t for t in data.transforms if t.name == "energy_unit_assumed"]
+        assert record.parameters == {"unit": "eV"}
+
+
+class TestConversionsUnderEarlierReadingRules:
+    """The content of an input does not say how its axis was read."""
+
+    AXIS = "acquisition/spectrum/data/x_axis"
+
+    def _first_energy(self, path) -> float:
+        with h5py.File(path, "r") as h:
+            return float(h["specdata"][0, 0])  # first point of the energy row
+
+    def test_an_axis_in_mev_converted_before_units_were_read(self, tmp_path):
+        f = _peak(tmp_path, energy=_energy() * 1000.0)
+        with h5py.File(f, "r+") as h:
+            h[self.AXIS].attrs["units"] = np.bytes_("meV")
+        (out,) = ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
+        assert ensure_h5(f, element="Si2p", output_dir=tmp_path / "out") == [out]
+        with h5py.File(out, "a") as h:  # as written before the rules were recorded
+            del h["provenance"].attrs["reading_rules"]
+            h["specdata"][0] = h["specdata"][0] * 1000.0  # the axis as it was read then
+        before = out.read_bytes()
+
+        with pytest.raises(ValueError, match="earlier rules"):
+            ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
+        with pytest.raises(ValueError, match="earlier rules"):
+            import_file(f, tmp_path / "out", ImportConfig(element="Si2p", compress=False))
+        assert out.read_bytes() == before
+        (new,) = ensure_h5(f, element="Si2p", output_dir=tmp_path / "new")
+        assert self._first_energy(new) == pytest.approx(_energy()[0])
+
+    def test_a_scale_conflict_converted_before_it_was_checked(self, tmp_path, monkeypatch):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            h[self.AXIS].attrs["label"] = np.bytes_("Kinetic Energy")
+        import toyomacro.io.readers.peak_h5_reader as module
+
+        real = module._stated_scale
+        with monkeypatch.context() as earlier:  # the reader before it read the label
+            earlier.setattr(module, "_stated_scale",
+                            lambda text: None if "Energy" in (text or "") else real(text))
+            earlier.setattr(module.PeakH5Reader, "reading_rules", 1)
+            (out,) = ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
+            assert ensure_h5(f, element="Si2p", output_dir=tmp_path / "out") == [out]
+        before = out.read_bytes()
+
+        with pytest.raises(ValueError, match="energy axis is labelled"):
+            ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
+        assert out.read_bytes() == before
 
 
 class TestMetadataDefaults:

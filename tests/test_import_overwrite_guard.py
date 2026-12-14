@@ -715,6 +715,63 @@ class TestAnInstrumentFileIsNeverAConvertedFile:
         assert _sha(out) == before and _names(tmp_path) == ["Si2p.h5", "Si2p.ibw"]
 
 
+class TestOutputsOfAnEarlierRevision:
+    """Before data handed in was told apart, a reader passed with it gave a count."""
+
+    @pytest.mark.parametrize("path", ["ensure", "ensure_compressed", "import_file"])
+    def test_a_count_without_a_reader_index_is_not_replaced(self, tmp_path, path):
+        from toyomacro.io.readers.base_reader import create_reader
+
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        reader = create_reader(src)
+        out = import_file(src, tmp_path, _cfg(), reader=reader, data=reader.read(0)).output_path
+        with h5py.File(out, "a") as h:
+            h["misc/source_n_regions"][...] = 1  # as that revision recorded it
+            assert "reader_region_index" not in h["provenance"].attrs
+            h["fitpara"][0, 0, 0] = 42.125
+        before = _sha(out)
+
+        with pytest.raises(ValueError, match="does not record which region of the reader"):
+            if path == "import_file":
+                import_file(src, tmp_path, _cfg(), reader=reader)
+            else:
+                ensure_h5(src, compress=path == "ensure_compressed")
+
+        assert _sha(out) == before and _names(tmp_path) == ["Si2p.h5", "Si2p.ibw"]
+        # Nor is it the output of an import from data handed in.
+        with pytest.raises(ValueError, match="already exists"):
+            import_file(src, tmp_path, _cfg(), data=reader.read(0))
+        assert _sha(out) == before
+
+
+class TestACompressedCopyOfAnotherConversionBesideTheValidOne:
+    def test_the_valid_copy_is_returned_as_it_is(self, tmp_path):
+        from toyomacro.io.compression import decode_fitpara_from_h5
+
+        src = _ibw(tmp_path / "Si2p.ibw", 100.0)
+        (plain,) = ensure_h5(src)
+        with h5py.File(plain, "a") as h:
+            h["fitpara"][0, 0, 0] = 42.125
+        (packed,) = ensure_h5(src, compress=True)
+        with h5py.File(plain, "a") as h:  # the plain file alone goes on
+            h["fitpara"][0, 0, 0] = 7.5
+        kept = {p.name: _sha(p) for p in (plain, packed)}
+        # A compressed copy of the same input from another conversion, newer.
+        elsewhere = tmp_path / "elsewhere"
+        (other,) = ensure_h5(src, compress=True, output_dir=elsewhere)
+        stray = tmp_path / "stray.h5"
+        stray.write_bytes(other.read_bytes())
+        later = max(p.stat().st_mtime for p in tmp_path.iterdir()) + 10
+        os.utime(stray, (later, later))
+
+        assert ensure_h5(src, compress=True) == [packed]
+
+        assert {p.name: _sha(p) for p in (plain, packed)} == kept
+        with h5py.File(packed, "r") as h:
+            assert decode_fitpara_from_h5(h)[0, 0, 0] == pytest.approx(42.125, abs=0.01)
+        assert ensure_h5(src) == [plain]
+
+
 class TestTheInputsTimestampIsNotItsIdentity:
     """A copied, restored or touched input is the same input: its content says so."""
 

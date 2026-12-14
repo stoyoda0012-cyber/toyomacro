@@ -400,6 +400,13 @@ class BaseReader(ABC):
     - can_read(filepath) -> bool (static, for format detection)
     """
 
+    #: Revision of the rules by which this reader turns a file into
+    #: energies and intensities. A reader raises it when the same file
+    #: would now be read differently (another unit, scale or axis), so
+    #: that a file converted under the earlier rules is not reused as the
+    #: conversion of that input.
+    reading_rules: int = 1
+
     def __init__(self, filepath: str | Path):
         self.filepath = Path(filepath)
         if not self.filepath.exists():

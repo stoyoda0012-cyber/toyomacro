@@ -247,6 +247,11 @@ class PeakH5Reader(BaseReader):
         fp = Path(filepath)
         return fp.suffix.lower() in HDF5_EXTENSIONS and is_peak_h5(fp)
 
+    # 2: the energy axis is converted to eV by its unit, and its label is
+    # checked against the energy mode (1 read the numbers as eV and took
+    # the energy mode alone).
+    reading_rules = 2
+
     @property
     def n_regions(self) -> int:
         return 1
@@ -327,6 +332,14 @@ class PeakH5Reader(BaseReader):
                 f"{src}: the energy axis states no unit; it is taken as eV",
                 ReaderWarning,
                 stacklevel=3,
+            )
+            transforms.append(
+                ReaderTransform(
+                    name="energy_unit_assumed",
+                    parameters={"unit": "eV"},
+                    source="peak_h5_reader",
+                    reason="the energy axis states no unit",
+                )
             )
         else:
             unit_text = str(energy_unit).strip()
@@ -426,8 +439,19 @@ class PeakH5Reader(BaseReader):
                 f"{src}: the energy mode is {energy_scale!r} but the energy axis is "
                 f"labelled {str(energy_label)!r}; which scale the axis is on cannot be told"
             )
-        if not energy_scale and label_scale:
-            energy_scale = label_scale
+        if energy_scale and mode_scale is None:
+            # A mode that is stated but names neither scale is not passed
+            # on as if it were one, and is not taken for kinetic energy.
+            problem = f"{src}: energy mode {energy_scale!r} names neither binding nor kinetic energy"
+            if label_scale is None:
+                raise ValueError(f"{problem}, and the energy axis label does not say either")
+            warnings.warn(
+                f"{problem}; the axis label {str(energy_label)!r} is used",
+                ReaderWarning,
+                stacklevel=3,
+            )
+        # One spelling: the importer converts the axis by this string.
+        energy_scale = mode_scale or label_scale or ""
         if not energy_scale:
             warnings.warn(
                 f"{src}: energy mode not stated; the axis is treated as kinetic energy",
