@@ -22,8 +22,11 @@ CLI:
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
+import shutil
 import time
+import uuid
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +41,7 @@ from toyomacro.io.readers.base_reader import (
     create_reader,
     detect_format,
 )
+from toyomacro.io.readers.peak_h5_reader import HDF5_EXTENSIONS, is_peak_h5
 from toyomacro.io.writers.hdf5_writer import HDF5CreateOptions, HDF5Writer
 
 
@@ -55,7 +59,7 @@ class ImportConfig:
     """Configuration for data import."""
 
     element: str  # e.g. "Si2p" (used for output filename)
-    format: str = "auto"  # auto|pxt|ses|vamas|npl
+    format: str = "auto"  # auto|pxt|ses|vamas|npl|peak
     max_components: int = 6
     energy_scale: str = "auto"  # auto|BE|KE (override energy scale)
     excitation_energy: float | None = None  # override hv
@@ -87,6 +91,7 @@ class ImportResult:
 
 _DEDUP_SUFFIX_RE = re.compile(r"^(.+?)(_\d+)$")
 _PATH_SEPARATORS_RE = re.compile(r"[/\\\x00]+")
+_PROVENANCE_GROUP = "provenance"
 
 
 def _safe_name(name: str, *, spaces: bool = True) -> str:
@@ -102,6 +107,344 @@ def _safe_name(name: str, *, spaces: bool = True) -> str:
     if spaces:
         out = out.replace(" ", "_")
     return out.lstrip(".") or "region"
+
+
+@dataclass(frozen=True)
+class _RecordedSource:
+    """What a Toyomacro HDF5 file says about the input it was made from."""
+
+    name: str  # bare input file name
+    region: int  # region index in the input file's own numbering
+    compressed: bool  # written as the compressed copy rather than the plain file
+    conversion: str  # one identifier per import; the compressed copy shares it
+    fingerprint: str | None  # see _source_fingerprint; None if not recorded
+    n_regions: int | None  # regions the reader found; 0 = imported from data
+    # handed in, so not known; None if not recorded
+    reader_region: int | None  # index the reader gave the region (0..n-1);
+    # None if it was imported from data handed in
+    reading_rules: int  # BaseReader.reading_rules of the reader that read the
+    # input; 1 if not recorded, or imported from data handed in
+
+
+_FORM_ATTR = "output_form"
+_FORMS = {"plain": False, "compressed": True}
+_CONVERSION_ATTR = "conversion_id"
+_READER_REGION_ATTR = "reader_region_index"
+_READING_RULES_ATTR = "reading_rules"
+
+
+def _source_fingerprint(path: Path) -> str:
+    """Identifier of an input file's content: its size and SHA-256.
+
+    The same name in two directories can hold different measurements, so
+    a name and a region index do not say which input a converted file
+    came from. The whole file is hashed: two measurements saved with the
+    same settings have the same size and the same header and trailer, and
+    differ only in the counts in between. It holds no path.
+    """
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(1 << 20):
+            digest.update(block)
+    return f"{path.stat().st_size}:{digest.hexdigest()}"
+
+
+def _record_conversion(path: Path, reader_region: int | None, reading_rules: int) -> None:
+    """Record in the plain file ``path`` what tells one conversion from another.
+
+    The form (the datasets do not tell: spectra that do not fit 16 bits
+    stay in ``specdata`` in the compressed copy as well), an identifier of
+    this import, which the compressed copy made from the file inherits,
+    the index the reader gave the region, which need not be the
+    file's own (a VAMAS file numbers the blocks it skips), and the rules
+    by which the reader read the input: the content of an input does not
+    say how its axes were interpreted.
+    """
+    import h5py
+
+    with h5py.File(path, "a") as f:
+        attrs = f.require_group(_PROVENANCE_GROUP).attrs
+        attrs[_FORM_ATTR] = "plain"
+        attrs[_CONVERSION_ATTR] = uuid.uuid4().hex
+        attrs[_READING_RULES_ATTR] = np.int64(reading_rules)
+        if reader_region is not None:
+            attrs[_READER_REGION_ATTR] = np.int64(reader_region)
+
+
+def _recorded_source(path: Path) -> _RecordedSource | None:
+    """The input a Toyomacro HDF5 file was converted from, as the file records it.
+
+    None for anything else: a file that is not HDF5, an HDF5 file without
+    spectra and ``misc/source_file`` (an instrument's own file, say), one
+    whose ``/provenance`` lacks an explicit integer ``source_region_index``,
+    the form of the file (plain or compressed) or the identifier of its
+    conversion, one without ``misc/source_n_regions``, or one that cannot
+    be opened. A missing or malformed region index is not taken as region 0:
+    that would let any such file pass for the first region of its input.
+    The name is the bare file name the importer records, not a path.
+    """
+    import h5py
+
+    def text(value: Any) -> str:
+        return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+    def integer(value: Any) -> int | None:
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+            return None
+        return int(value) if value >= 0 else None
+
+    try:
+        with h5py.File(path, "r") as f:
+            if not ("specdata" in f or "specdata_uint16" in f) or "misc" not in f:
+                return None
+            misc = f["misc"]
+            prov = f.get(_PROVENANCE_GROUP)
+            if "source_file" not in misc or prov is None:
+                return None
+            index = integer(prov.attrs.get("source_region_index"))
+            form = prov.attrs.get(_FORM_ATTR)
+            form = text(form) if form is not None else None
+            conversion = prov.attrs.get(_CONVERSION_ATTR)
+            if index is None or form not in _FORMS or conversion is None:
+                return None
+            fingerprint = text(misc["source_fingerprint"][()]) if "source_fingerprint" in misc else None
+            if "source_n_regions" not in misc:
+                return None
+            values = np.ravel(misc["source_n_regions"][()])
+            n_regions = integer(values[0]) if values.size == 1 else None
+            if n_regions is None:
+                return None
+            reader_region = None
+            if _READER_REGION_ATTR in prov.attrs:
+                reader_region = integer(prov.attrs[_READER_REGION_ATTR])
+                if reader_region is None or reader_region >= n_regions:
+                    return None  # an index its own region count contradicts
+            reading_rules = 1
+            if _READING_RULES_ATTR in prov.attrs:
+                reading_rules = integer(prov.attrs[_READING_RULES_ATTR])
+                if reading_rules is None:
+                    return None
+            return _RecordedSource(
+                name=text(misc["source_file"][()]), region=index, compressed=_FORMS[form],
+                conversion=text(conversion), fingerprint=fingerprint,
+                n_regions=n_regions, reader_region=reader_region,
+                reading_rules=reading_rules,
+            )
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError):
+        return None
+
+
+def _same_existing_file(a: Path, b: Path) -> bool:
+    """Whether two paths name one existing file (also when only case differs)."""
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
+
+
+def _check_output_target(
+    target: Path,
+    input_path: Path,
+    region_index: int,
+    fingerprint: str,
+    n_regions: int,
+    compressed: bool,
+    reserved: set[Path] | None,
+    reader_region: int | None,
+    reading_rules: int,
+) -> None:
+    """Raise ValueError unless ``target`` may be written for this input.
+
+    An existing file is replaced only when it records the same input file
+    name, region index, content identifier, region count, index the
+    reader gave the region (``reader_region``) and rules the reader read
+    by, and is of
+    the same form (the plain file, or the compressed copy). ``n_regions``
+    is 0 for an import from data handed in (with or without a reader),
+    which so replaces only the output of another such import: a count
+    that is merely missing is not taken for one. Anything else at that path
+    is someone else's data: the input itself, an instrument's file, the
+    output of another input (also one of the same name in another
+    directory), an output whose source cannot be told, or a link to a file
+    elsewhere.
+    """
+    hint = "choose another output directory"
+    if target.resolve() == input_path.resolve() or _same_existing_file(target, input_path):
+        # Only an HDF5 input can share its name with the output.
+        raise ValueError(f"output {target.name!r} would overwrite the input file; {hint}")
+    if reserved is not None and (
+        target.resolve() in reserved or any(_same_existing_file(target, p) for p in reserved)
+    ):
+        raise ValueError(
+            f"output {target.name!r} was already written by another "
+            "input in this batch; give the inputs distinct names"
+        )
+    if target.is_symlink():
+        raise ValueError(f"output {target.name!r} is a link to another file; {hint}")
+    if not target.exists():
+        return
+    if is_peak_h5(target):
+        # Another measurement's original file, not an earlier output.
+        raise ValueError(
+            f"output {target.name!r} would overwrite a Scienta Omicron "
+            f"PEAK measurement file; {hint}"
+        )
+    if target.stat().st_nlink > 1:
+        raise ValueError(f"output {target.name!r} is a link to another file; {hint}")
+    recorded = _recorded_source(target)
+    if recorded is None:
+        origin = ("is not a file converted by Toyomacro, or does not record "
+                  "which input and region it came from")
+    elif recorded.fingerprint is None:
+        origin = ("does not record the content of its input (it was converted "
+                  "by an older version), so it cannot be told from another "
+                  f"input named {input_path.name!r}")
+    elif (recorded.name, recorded.region) != (input_path.name, region_index):
+        origin = f"was converted from {recorded.name!r} (region {recorded.region})"
+    elif recorded.fingerprint != fingerprint:
+        origin = (f"was converted from a different file named {recorded.name!r} "
+                  "(another directory, or the file has changed)")
+    elif recorded.n_regions != n_regions:
+        said = lambda n: f"{n} region(s)" if n else "no region count (data handed in)"  # noqa: E731
+        origin = (f"records {said(recorded.n_regions)} for its input where "
+                  f"this import has {said(n_regions)}")
+    elif recorded.reader_region != reader_region:
+        # A count without an index: written when a reader was passed along
+        # with data, which does not say which region the data is.
+        origin = ("does not record which region of the reader it holds"
+                  if recorded.reader_region is None else
+                  f"holds region {recorded.reader_region} of the reader, not "
+                  + ("data handed in" if reader_region is None else f"region {reader_region}"))
+    elif recorded.reading_rules != reading_rules:
+        origin = ("was converted by earlier rules for reading this format, so "
+                  "its axes may differ from what the input is read as now")
+    elif recorded.compressed != compressed:
+        origin = ("is the compressed copy" if recorded.compressed else "is the plain file"
+                  ) + " of that input, not the file this name is for"
+    else:
+        return
+    raise ValueError(
+        f"output {target.name!r} already exists and {origin}; it is replaced "
+        f"only by a new import of the same input. Remove it or {hint}"
+    )
+
+
+def _temp_name(path: Path) -> Path:
+    """A hidden name beside ``path`` for a file written before it is renamed.
+
+    It does not end in ``.h5``, so a scan of the directory never takes it
+    for an output.
+    """
+    return path.with_name(f".{path.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp")
+
+
+def _publish(files: list[tuple[Path, Path]], temps: list[Path]) -> None:
+    """Rename each finished temporary file to its final name, all or none.
+
+    A copy of every file about to be replaced is kept until the last
+    rename has succeeded. If one fails, the names already taken are given
+    back to the files that held them (or freed), so the call leaves
+    either all of its outputs or the earlier ones, never a new plain file
+    beside an old compressed copy. The copies are added to ``temps`` for
+    the caller to remove; one that could not be put back is taken out of
+    ``temps`` again, so that it stays, and the error names it.
+    """
+    kept: dict[Path, Path] = {}
+    for _, final in files:
+        if final.exists():
+            copy = _temp_name(final)
+            temps.append(copy)
+            try:
+                os.link(final, copy)  # no data copied
+            except OSError:
+                shutil.copy2(final, copy)  # file system without hard links
+            kept[final] = copy
+    done: list[Path] = []
+    try:
+        for tmp, final in files:
+            os.replace(tmp, final)
+            done.append(final)
+    except BaseException as error:
+        stranded: list[str] = []
+        for final in done:
+            try:
+                if final in kept:
+                    os.replace(kept[final], final)
+                else:
+                    final.unlink(missing_ok=True)
+            except OSError:
+                if final in kept:
+                    temps.remove(kept[final])
+                    stranded.append(f"{final.name!r} (kept as {kept[final].name!r})")
+                else:
+                    stranded.append(f"{final.name!r} (new, could not be removed)")
+        if stranded:
+            raise OSError(
+                f"{error}; the earlier output could not be put back for "
+                + ", ".join(stranded) + f" in {files[0][1].parent}"
+            ) from error
+        raise
+
+
+def _compress_existing(
+    plain: Path, input_path: Path, taken: set[str] | None = None
+) -> Path:
+    """Write the compressed copy of the converted file ``plain`` beside it.
+
+    ``plain`` is only read: fit results saved in it since the import are
+    kept, and go into the copy. A name held by anything but an earlier
+    compressed copy of the same conversion is refused (``ValueError``).
+    ``taken`` holds the case-folded names of the other regions' files;
+    the copy is numbered past them ("x_2_compressed.h5"), as a region's
+    name is at import, and its name is added.
+    If the compression itself fails, ``plain`` is returned, as
+    :func:`import_file` returns the plain file then.
+    """
+    from toyomacro.io.compression import compress_h5_file_streaming
+
+    rec = _recorded_source(plain)
+    target, k = _compressed_name(plain), 1
+    while taken is not None and target.name.casefold() in taken:
+        k += 1
+        target = _compressed_name(plain.with_name(f"{plain.stem}_{k}{plain.suffix}"))
+    _check_output_target(
+        target, input_path, rec.region, rec.fingerprint, rec.n_regions, True, None,
+        rec.reader_region, rec.reading_rules)
+    held = _recorded_source(target) if target.exists() else None
+    if held is not None and held.conversion != rec.conversion:
+        raise ValueError(
+            f"output {target.name!r} already exists and is the compressed copy of "
+            f"an earlier conversion than {plain.name!r}; remove it or choose "
+            "another output directory"
+        )
+    if held is not None:
+        # The copy of this conversion: it is not made again.
+        if taken is not None:
+            taken.add(target.name.casefold())
+        return target
+    if taken is not None:
+        taken.add(target.name.casefold())
+    tmp = _temp_name(target)
+    temps = [tmp]
+    try:
+        try:
+            compress_h5_file_streaming(
+                input_path=str(plain), output_path=str(tmp), compression="full")
+        except Exception as e:
+            print(f"Warning: compression failed ({e}), keeping uncompressed file")
+            return plain
+        _publish([(tmp, target)], temps)
+        return target
+    finally:
+        for t in temps:
+            t.unlink(missing_ok=True)
+
+
+def _compressed_name(output_path: Path) -> Path:
+    """Path of the compressed copy written beside ``output_path``."""
+    return output_path.with_name(output_path.stem + "_compressed" + output_path.suffix)
 
 
 def _generate_output_filename(
@@ -295,6 +638,7 @@ def import_file(
     *,
     reader: BaseReader | None = None,
     data: RawSpectrumData | None = None,
+    reserved: set[Path] | None = None,
 ) -> ImportResult:
     """Import a single raw data file to HDF5.
 
@@ -302,7 +646,8 @@ def import_file(
               write HDF5 -> compress
 
     Args:
-        input_path: Path to input file (.pxt, .ibw, .txt, .vms, .npl)
+        input_path: Path to input file (.pxt, .ibw, .txt, .vms, .npl, or a
+            Scienta Omicron PEAK .h5)
         output_dir: Output directory for HDF5 files
         config: Import configuration
         reader: An already-parsed reader for ``input_path``, so that a
@@ -311,13 +656,27 @@ def import_file(
             for example after :meth:`RawSpectrumData.declare`. Takes the
             place of reading (``config.region_index`` is then unused, and
             without ``reader`` the file is not parsed again, so
-            ``ImportResult.n_regions`` is None). It must have been read
+            ``ImportResult.n_regions`` is None). The output is recorded
+            as made from data handed in, also when ``reader`` is given:
+            it is replaced only by another such import, and
+            :func:`ensure_h5` neither reuses nor replaces it. It must have been read
             from ``input_path``; this is not checked. Pass the data rather
             than only the reader to keep a declaration: some readers
             return a new object on every read.
+        reserved: Resolved paths that must not be written, such as the
+            outputs of earlier files in the same batch. A clash is an
+            error, raised before anything is written. The set is updated
+            in place with the paths this call writes: the HDF5 file and,
+            with ``config.compress``, its ``_compressed`` copy.
 
     Returns:
         ImportResult with output path and statistics
+
+    Raises:
+        ValueError: If an output path (the HDF5 file or its
+            ``_compressed`` copy) is the input file, a path in
+            ``reserved``, a link, or an existing file that is not the
+            earlier output of this same input file and region.
     """
     t0 = time.perf_counter()
 
@@ -338,6 +697,7 @@ def import_file(
     # returns its cached object, which would otherwise carry the converted
     # axis into the next import as if it were the file's. The arrays are
     # rebound, never written into, so they are not copied.
+    raw_from_reader = data is None
     raw = data if data is not None else reader.read(config.region_index)
     data = dataclasses.replace(raw, metadata=dataclasses.replace(raw.metadata))
     # The file's own axis, before any conversion: stored series align with it.
@@ -394,114 +754,152 @@ def import_file(
     output_path = output_dir / output_filename
     if output_path.parent.resolve() != output_dir.resolve():
         raise ValueError(f"output name {output_filename!r} leaves the output directory")
-
-    # 7. Write HDF5
-    # dim_shape: non-energy dimensions of the original data before flattening
-    # e.g. 4D (1024,12,25,20) -> dim_shape = [12,25,20]
-    #      3D (201,192,401)    -> dim_shape = [192,401]
-    #      2D (401,400)        -> dim_shape = [400]
-    dim_shape = list(raw_shape[1:]) if len(raw_shape) > 1 else []
-
-    # The HDF5 schema (unchanged) stores fermienergy as a plain float;
-    # 0.0 remains the legacy sentinel for "unknown". The honest value
-    # (None = unknown) stays available on data.metadata / ImportResult.
-    hv = data.metadata.excitation_energy
-    misc = {
-        "fermienergy": float(hv) if hv is not None else 0.0,
-        "bindingenergysign": be_sign,
-        "maxcomp": config.max_components,
-        "numberofslice": data.metadata.n_slices,
-        "source_file": input_path.name,
-    }
-
-    # Use chunked HDF5 for fast creation (no pre-allocation of zeros)
-    opts = HDF5CreateOptions(contiguous=False)
-    with HDF5Writer(output_path, options=opts) as writer:
-        writer.create(
-            n_spectra=n_spectra,
-            n_energy=n_energy,
-            max_components=config.max_components,
-            energy=energy,
-            misc=misc,
-        )
-
-        # Save dim_shape for 4D navigation
-        if dim_shape:
-            writer.write_dim_shape(dim_shape)
-
-        # Save dim0_is_angle without re-inferring an unknown detector axis.
-        # The reader owns this format-specific classification; extension,
-        # channel count, or instrument name alone are not evidence of angle.
-        detector_role = (
-            data.metadata.dimension_roles[1]
-            if len(data.metadata.dimension_roles) > 1
-            else "unknown"
-        )
-        dim0_is_angle = len(angle) > 1 and detector_role == "emission_angle"
-        writer.write_dim0_is_angle(dim0_is_angle)
-
-        # Provenance: facts read from the upstream input file plus the
-        # reader/importer transform history (Toyomacro-local schema).
-        writer.write_provenance(
-            data.metadata,
-            data.transforms,
-            persist_datetime=config.persist_datetime,
-            persist_vendor_metadata=config.persist_vendor_metadata,
-            vendor_metadata_allowlist=config.vendor_metadata_allowlist,
-            series=(StoredSeries(energy=file_energy, variables=data.corresponding_variables)
-                    if data.corresponding_variables else None),
-        )
-
-        # Write spectra
-        # specdata is [n_energy, n_spectra], HDF5 wants [n_spectra, n_energy]
-        writer.write_spectra_batch(0, specdata.T)
-
-        # Write xytdata in one batch: shape (3, n_spectra)
-        # Row 0 = θ (angle), Row 1 = y, Row 2 = t
-        # Fortran-order flatten: angle varies fastest, then y, then t
-        xyt = np.zeros((3, n_spectra), dtype=np.float32)
-        n_angle = len(angle) if len(angle) > 0 else 1
-
-        if n_angle > 0:
-            # Row 0: tile angle values (θ cycles every n_angle spectra)
-            xyt[0, :] = np.tile(angle, (n_spectra // n_angle) + 1)[:n_spectra]
-
-        if len(dim_shape) >= 3:
-            # 4D+: (n_angle, n_y, n_t, ...) — decompose flat index
-            n_y = dim_shape[1]
-            flat_idx = np.arange(n_spectra, dtype=np.int32)
-            remainder = flat_idx // n_angle
-            xyt[1, :] = (remainder % n_y).astype(np.float32)   # y
-            xyt[2, :] = (remainder // n_y).astype(np.float32)  # t
-        elif len(dim_shape) >= 2:
-            # 3D: (n_angle, n_pos) — y = position, t = 0
-            flat_idx = np.arange(n_spectra, dtype=np.int32)
-            xyt[1, :] = (flat_idx // n_angle).astype(np.float32)
-            # xyt[2] stays 0
-        # else: 2D or less — both y and t stay 0
-
-        writer.write_xytdata_batch(xyt)
-
-    # 8. Compress (optional)
-    compressed = False
-    final_path = output_path
+    # Both names are settled and checked before anything is written.
+    targets = [output_path]
     if config.compress:
-        try:
-            from toyomacro.io.compression import compress_h5_file_streaming
+        targets.append(_compressed_name(output_path))
+    fingerprint = _source_fingerprint(input_path)
+    # 0: imported from data handed in. A reader passed along with it does
+    # not say which of its regions the data is, so the output is not
+    # recorded as the conversion of one: an import through a reader would
+    # otherwise replace it without ensure_h5 ever having found it.
+    n_regions = int(reader.n_regions) if raw_from_reader else 0
+    reader_region = config.region_index if raw_from_reader else None
+    reading_rules = int(reader.reading_rules) if raw_from_reader else 1
+    for k, target in enumerate(targets):
+        _check_output_target(
+            target, input_path, data.metadata.source_region_index, fingerprint,
+            n_regions, k == 1, reserved, reader_region, reading_rules)
+    if reserved is not None:
+        reserved.update(t.resolve() for t in targets)
 
-            compressed_path = output_path.with_name(
-                output_path.stem + "_compressed" + output_path.suffix
+    # The files are written under temporary names and renamed when complete:
+    # a write or compression that fails must not leave a partly written
+    # file where a good earlier output stood.
+    tmp_plain = _temp_name(output_path)
+    temps = [tmp_plain]
+    try:
+        # 7. Write HDF5
+        # dim_shape: non-energy dimensions of the original data before flattening
+        # e.g. 4D (1024,12,25,20) -> dim_shape = [12,25,20]
+        #      3D (201,192,401)    -> dim_shape = [192,401]
+        #      2D (401,400)        -> dim_shape = [400]
+        dim_shape = list(raw_shape[1:]) if len(raw_shape) > 1 else []
+
+        # The HDF5 schema (unchanged) stores fermienergy as a plain float;
+        # 0.0 remains the legacy sentinel for "unknown". The honest value
+        # (None = unknown) stays available on data.metadata / ImportResult.
+        hv = data.metadata.excitation_energy
+        misc = {
+            "fermienergy": float(hv) if hv is not None else 0.0,
+            "bindingenergysign": be_sign,
+            "maxcomp": config.max_components,
+            "numberofslice": data.metadata.n_slices,
+            "source_file": input_path.name,
+            # Which input this is, so that a file of the same name elsewhere is
+            # not taken for it (see _source_fingerprint, _recorded_source).
+            "source_fingerprint": fingerprint,
+            "source_n_regions": n_regions,
+        }
+
+        # Use chunked HDF5 for fast creation (no pre-allocation of zeros)
+        opts = HDF5CreateOptions(contiguous=False)
+        with HDF5Writer(tmp_plain, options=opts) as writer:
+            writer.create(
+                n_spectra=n_spectra,
+                n_energy=n_energy,
+                max_components=config.max_components,
+                energy=energy,
+                misc=misc,
             )
-            compress_h5_file_streaming(
-                input_path=str(output_path),
-                output_path=str(compressed_path),
-                compression="full",
+
+            # Save dim_shape for 4D navigation
+            if dim_shape:
+                writer.write_dim_shape(dim_shape)
+
+            # Save dim0_is_angle without re-inferring an unknown detector axis.
+            # The reader owns this format-specific classification; extension,
+            # channel count, or instrument name alone are not evidence of angle.
+            # dimension_roles follows the file's own dimension order, in which
+            # energy need not come first: the detector axis is the one beside it.
+            detector_role = next(
+                (r for r in data.metadata.dimension_roles if r != "energy"), "unknown"
             )
-            compressed = True
-            final_path = compressed_path
-        except Exception as e:
-            # Compression is optional; fall back to uncompressed
-            print(f"Warning: compression failed ({e}), keeping uncompressed file")
+            dim0_is_angle = len(angle) > 1 and detector_role == "emission_angle"
+            writer.write_dim0_is_angle(dim0_is_angle)
+
+            # Provenance: facts read from the upstream input file plus the
+            # reader/importer transform history (Toyomacro-local schema).
+            writer.write_provenance(
+                data.metadata,
+                data.transforms,
+                persist_datetime=config.persist_datetime,
+                persist_vendor_metadata=config.persist_vendor_metadata,
+                vendor_metadata_allowlist=config.vendor_metadata_allowlist,
+                series=(StoredSeries(energy=file_energy, variables=data.corresponding_variables)
+                        if data.corresponding_variables else None),
+            )
+
+            # Write spectra
+            # specdata is [n_energy, n_spectra], HDF5 wants [n_spectra, n_energy]
+            writer.write_spectra_batch(0, specdata.T)
+
+            # Write xytdata in one batch: shape (3, n_spectra)
+            # Row 0 = θ (angle), Row 1 = y, Row 2 = t
+            # Fortran-order flatten: angle varies fastest, then y, then t
+            xyt = np.zeros((3, n_spectra), dtype=np.float32)
+            n_angle = len(angle) if len(angle) > 0 else 1
+
+            if n_angle > 0:
+                # Row 0: tile angle values (θ cycles every n_angle spectra)
+                xyt[0, :] = np.tile(angle, (n_spectra // n_angle) + 1)[:n_spectra]
+
+            if len(dim_shape) >= 3:
+                # 4D+: (n_angle, n_y, n_t, ...) — decompose flat index
+                n_y = dim_shape[1]
+                flat_idx = np.arange(n_spectra, dtype=np.int32)
+                remainder = flat_idx // n_angle
+                xyt[1, :] = (remainder % n_y).astype(np.float32)   # y
+                xyt[2, :] = (remainder // n_y).astype(np.float32)  # t
+            elif len(dim_shape) >= 2:
+                # 3D: (n_angle, n_pos) — y = position, t = 0
+                flat_idx = np.arange(n_spectra, dtype=np.int32)
+                xyt[1, :] = (flat_idx // n_angle).astype(np.float32)
+                # xyt[2] stays 0
+            # else: 2D or less — both y and t stay 0
+
+            writer.write_xytdata_batch(xyt)
+        _record_conversion(tmp_plain, reader_region, reading_rules)
+
+        # 8. Compress (optional), from the temporary file to another one
+        compressed = False
+        compressed_path = _compressed_name(output_path)
+        tmp_packed = _temp_name(compressed_path)
+        if config.compress:
+            temps.append(tmp_packed)
+            try:
+                from toyomacro.io.compression import compress_h5_file_streaming
+
+                compress_h5_file_streaming(
+                    input_path=str(tmp_plain),
+                    output_path=str(tmp_packed),
+                    compression="full",
+                )
+                compressed = True
+            except Exception as e:
+                # Compression is optional; fall back to uncompressed
+                print(f"Warning: compression failed ({e}), keeping uncompressed file")
+
+        # 9. Publish. Each file is complete when it takes its final name, and
+        # a failure before this point leaves every earlier output as it was.
+        publish = [(tmp_plain, output_path)]
+        if compressed:
+            publish.append((tmp_packed, compressed_path))
+        _publish(publish, temps)
+        final_path = publish[-1][1]
+    finally:
+        for tmp in temps:
+            tmp.unlink(missing_ok=True)
 
     elapsed = time.perf_counter() - t0
     file_size_mb = final_path.stat().st_size / (1024 * 1024)
@@ -555,10 +953,13 @@ def import_folder(
     input_dir = Path(input_dir)
     output_dir = Path(output_dir)
 
-    # Find all supported files
+    # Find all supported files. An .h5 is one only if it is a PEAK spectrum
+    # file: Toyomacro's own HDF5 files in the folder are not inputs.
     supported_exts = {".pxt", ".ibw", ".txt", ".vms", ".npl"}
     files = sorted(
-        f for f in input_dir.iterdir() if f.suffix.lower() in supported_exts
+        f for f in input_dir.iterdir()
+        if f.suffix.lower() in supported_exts
+        or (f.suffix.lower() in HDF5_EXTENSIONS and is_peak_h5(f))
     )
 
     if not files:
@@ -575,10 +976,14 @@ def import_folder(
         print(f"Compress: {config.compress}")
         return []
 
+    # Files of one measurement exported in several formats ("x.h5", "x.ibw",
+    # "x.vms") give the same output name; the first is written and the rest
+    # fail rather than silently replace it.
     results: list[ImportResult] = []
+    written: set[Path] = set()
     for f in files:
         try:
-            result = import_file(f, output_dir, config)
+            result = import_file(f, output_dir, config, reserved=written)
             print(
                 f"  {f.name} -> {result.output_path.name} "
                 f"({result.n_spectra} spectra, {result.n_energy} pts, "
@@ -595,7 +1000,9 @@ def import_folder(
 # Transparent import: ensure_h5() gateway
 # ============================================================
 
-# Raw formats that can be auto-converted to HDF5
+# Raw formats that can be auto-converted to HDF5, as far as the extension
+# identifies one. A Scienta Omicron PEAK ``.h5`` is also a raw format, but
+# shares its extension with the output and is recognised by content.
 RAW_EXTENSIONS: set[str] = {".pxt", ".ibw", ".txt", ".vms", ".npl"}
 
 # XPS element pattern: matches Si2p, O1s, Au4f, Ta4f, C1s, etc.
@@ -629,32 +1036,79 @@ def detect_element(filepath: str | Path) -> str | None:
     return None
 
 
-def _find_existing_h5(source_path: Path, output_dir: Path) -> list[Path] | None:
-    """Check if converted HDF5 files already exist for a source file.
+def _find_existing_h5(
+    source_path: Path, output_dir: Path, compress: bool, n_regions: int, reading_rules: int
+) -> dict[int, Path]:
+    """Converted HDF5 files in ``output_dir`` that stand for regions of ``source_path``.
 
-    Output filenames follow the pattern ``{prefix}_{source_stem}.h5``
-    or just ``{source_stem}.h5`` (when prefix is redundant).  We match
-    h5 filenames that *end* with the source stem (possibly preceded by
-    ``_``) so that "O1s.txt" does not falsely match "O1s_arpes.h5".
+    A file counts only if it records this input (file name, content
+    identifier and the number of regions the reader finds in it), the
+    index the reader gave its region and the rules the reader reads by
+    now (``reading_rules``), and is of the requested form
+    (plain, or the compressed copy when ``compress``). The modification
+    time of the input is not compared with that of a file: an input copied, restored or written again with the
+    same content is the same input, and a file that holds fit results
+    must not be converted again because of it. The names are not used, so "O1s.txt" cannot match
+    "O1s_arpes.h5" and a file of the same name in another directory
+    cannot match at all. An output that does not record these (one made
+    by an older version, or from data handed to ``import_file``) is not
+    taken, since it cannot be told from another input of the same name.
+
+    For a region that has a plain file, the compressed copy is the one
+    made from that conversion, whatever other copies lie beside it; when
+    there is none, the region has no compressed copy here: the plain file
+    was imported again since, and an older copy no longer stands for it.
+    Among several files that qualify alike, the newest is taken.
 
     Returns:
-        List of existing .h5 paths if found and newer, else None
+        The file for each region that has one, by the reader's region index.
     """
-    source_mtime = source_path.stat().st_mtime
-    source_stem = source_path.stem
+    fingerprint: str | None = None
 
-    candidates = []
-    for h5_file in output_dir.glob("*.h5"):
-        h5_stem = h5_file.stem
-        # Match: h5 stem == source_stem  (e.g. "O1s" == "O1s")
-        # or:    h5 stem ends with "_{source_stem}" (e.g. "Si2p_O1s_arpes" ends with "_O1s_arpes")
+    found: dict[bool, dict[int, list[tuple[Path, str]]]] = {False: {}, True: {}}
+    for h5_file in sorted(output_dir.glob("*.h5")):
+        if _same_existing_file(h5_file, source_path) or is_peak_h5(h5_file):
+            continue  # the input itself, or an instrument's file whatever it records
+        rec = _recorded_source(h5_file)
         if (
-            h5_stem == source_stem
-            or h5_stem.endswith(f"_{source_stem}")
-        ) and h5_file.stat().st_mtime >= source_mtime:
-            candidates.append(h5_file)
+            rec is None
+            or rec.name != source_path.name
+            or rec.reader_region is None
+            or rec.n_regions != n_regions
+            or rec.reading_rules != reading_rules
+        ):
+            continue
+        if fingerprint is None:  # hashed only once a file claims this name
+            fingerprint = _source_fingerprint(source_path)
+        if rec.fingerprint != fingerprint:
+            continue
+        found[rec.compressed].setdefault(rec.reader_region, []).append(
+            (h5_file, rec.conversion))
 
-    return sorted(candidates) if candidates else None
+    def newest(files: list[tuple[Path, str]]) -> tuple[Path, str]:
+        return max(files, key=lambda item: item[0].stat().st_mtime)
+
+    plain = {i: newest(files) for i, files in found[False].items()}
+    if not compress:
+        return {i: path for i, (path, _) in plain.items()}
+    packed: dict[int, Path] = {}
+    for i, files in found[True].items():
+        if i in plain:  # only the copies of the plain file's conversion
+            files = [item for item in files if item[1] == plain[i][1]]
+        if files:
+            packed[i] = newest(files)[0]
+    return packed
+
+
+def _region_output_names(
+    element: str, source_path: Path, region_name: str, compress: bool
+) -> set[str]:
+    """Case-folded names of every file one region's import writes."""
+    name = _generate_output_filename(element, source_path, region_name)
+    names = {name.casefold()}
+    if compress:
+        names.add(_compressed_name(Path(name)).name.casefold())
+    return names
 
 
 def ensure_h5(
@@ -668,9 +1122,19 @@ def ensure_h5(
     This is the gateway function for transparent file import. All GUI and
     Web API code paths should use this to open files.
 
-    - .h5/.hdf5 files are returned as-is
+    - .h5/.hdf5 files are returned as-is, except a Scienta Omicron PEAK
+      spectrum file, which is an instrument file and is converted
     - Raw formats (.pxt, .ibw, .txt, .vms, .npl) are auto-converted
-    - Previously converted files are reused (mtime-based check)
+    - Previously converted files are reused, region by region, when they
+      record this input (by content, not by modification time), its
+      region count and the requested form; only a region without such a
+      file is converted
+    - A compressed copy is a copy of the plain file as it was when the
+      copy was made. It is told from the copy of an earlier conversion,
+      which is refused (``ValueError`` for a single-region input; in a
+      multi-region input that region is left out with a
+      :class:`RegionImportWarning`), but fit results saved in the plain
+      file afterwards are not carried into a copy that already exists
     - Multi-region files produce one .h5 per region; a region that fails
       to import is left out with a :class:`RegionImportWarning`
 
@@ -692,12 +1156,13 @@ def ensure_h5(
     if not filepath.exists():
         raise FileNotFoundError(f"File not found: {filepath}")
 
-    # Already HDF5 -> return as-is
-    if filepath.suffix.lower() in (".h5", ".hdf5"):
+    # Already HDF5 -> return as-is, unless it is an instrument's HDF5
+    is_hdf5 = filepath.suffix.lower() in HDF5_EXTENSIONS
+    if is_hdf5 and not is_peak_h5(filepath):
         return [filepath]
 
     # Check extension is supported
-    if filepath.suffix.lower() not in RAW_EXTENSIONS:
+    if not is_hdf5 and filepath.suffix.lower() not in RAW_EXTENSIONS:
         raise ValueError(f"Unsupported file format: {filepath.suffix}")
 
     out_dir = output_dir or filepath.parent
@@ -705,37 +1170,63 @@ def ensure_h5(
     # Auto-detect element from filename (fallback for single-region files)
     file_element = element or detect_element(filepath) or filepath.stem
 
-    # Check for existing converted .h5 files
-    existing = _find_existing_h5(filepath, out_dir)
-    if existing is not None:
-        return existing
-
-    # Import: check number of regions
+    # The number of regions comes from the input itself, not from what an
+    # earlier output says about it.
     reader = create_reader(filepath)
     n_regions = reader.n_regions
 
-    results: list[Path] = []
+    # Earlier conversions are kept, region by region: a file may hold fit
+    # results by now, so only a region without one is converted. With
+    # ``compress``, a region that has its plain file gets the compressed
+    # copy made from that file, which is left as it is.
+    n_files = max(n_regions, 1)
+    rules = int(reader.reading_rules)
+    existing = _find_existing_h5(filepath, out_dir, compress, n_files, rules)
+    if len(existing) == n_files:
+        return [existing[i] for i in sorted(existing)]
+    plain = _find_existing_h5(filepath, out_dir, False, n_files, rules) if compress else {}
 
     if n_regions <= 1:
+        if 0 in plain:
+            return [_compress_existing(plain[0], filepath)]
         config = ImportConfig(
             element=file_element,
             compress=compress,
             region_index=0,
         )
-        result = import_file(filepath, out_dir, config, reader=reader)
-        results.append(result.output_path)
-    else:
-        # Multi-region: import each region as a separate .h5
-        # Each region gets its own element detection — no fallback to
-        # a file-level element (which can be wrong for Survey/Overview).
-        # Names are made unique by the *output file* they produce, not by
-        # the region name: distinct names can normalise to the same file
-        # ("C 1s/3" and "C 1s/6" both give C1s_...), and one would
-        # silently overwrite the other.
-        used: set[str] = set()
-        for i in range(n_regions):
-            rname = reader.region_names[i]
-            base = _safe_name(rname)
+        return [import_file(filepath, out_dir, config, reader=reader).output_path]
+
+    # Multi-region: import each region as a separate .h5
+    # Each region gets its own element detection — no fallback to
+    # a file-level element (which can be wrong for Survey/Overview).
+    # Names are made unique by the *output file* they produce, not by
+    # the region name: distinct names can normalise to the same file
+    # ("C 1s/3" and "C 1s/6" both give C1s_...), and one would
+    # silently overwrite the other. Names are compared without case,
+    # since many file systems do not tell "Survey" from "survey", and
+    # the compressed copy of each region counts as well.
+    results: list[Path] = []
+    used: set[str] = set()
+    # Names files of this input hold, or get in this call: the compressed
+    # copy of a plain file is numbered past them (the copy of "Survey" in
+    # "compressed.vms" would be named as the plain file of
+    # "Survey_compressed" is).
+    taken: set[str] = set()
+    for path in (*existing.values(), *plain.values()):
+        taken.add(path.name.casefold())
+        used.add(path.name.casefold())
+        used.add(_compressed_name(path).name.casefold())
+    for i in range(n_regions):
+        if i in existing:
+            results.append(existing[i])
+            continue
+        rname = reader.region_names[i]
+        base = _safe_name(rname)
+        try:
+            if i in plain:
+                results.append(_compress_existing(plain[i], filepath, taken))
+                used |= taken
+                continue
 
             # Per-region element: detect from region name
             region_element = detect_element(rname)
@@ -744,10 +1235,13 @@ def ensure_h5(
                 region_element = base
 
             region_suffix, k = base, 1
-            while _generate_output_filename(region_element, filepath, region_suffix) in used:
+            while not used.isdisjoint(
+                names := _region_output_names(region_element, filepath, region_suffix, compress)
+            ):
                 k += 1
                 region_suffix = f"{base}_{k}"
-            used.add(_generate_output_filename(region_element, filepath, region_suffix))
+            used.update(names)
+            taken.update(names)
 
             config = ImportConfig(
                 element=region_element,
@@ -755,14 +1249,13 @@ def ensure_h5(
                 region_index=i,
                 region_name_override=region_suffix,
             )
-            try:
-                result = import_file(filepath, out_dir, config, reader=reader)
-                results.append(result.output_path)
-            except Exception as e:
-                warnings.warn(
-                    f"{filepath.name}: region {i} ({base!r}) was not imported: {e}",
-                    RegionImportWarning,
-                    stacklevel=2,
-                )
+            result = import_file(filepath, out_dir, config, reader=reader)
+            results.append(result.output_path)
+        except Exception as e:
+            warnings.warn(
+                f"{filepath.name}: region {i} ({base!r}) was not imported: {e}",
+                RegionImportWarning,
+                stacklevel=2,
+            )
 
     return results

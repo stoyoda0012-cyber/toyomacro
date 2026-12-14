@@ -67,6 +67,7 @@ from toyomacro.io.readers import (
     LazySpectrum,
     MATReader,
     NPLReader,
+    PeakH5Reader,
     PXTReader,
     RawSpectrumData,
     ReaderTransform,
@@ -78,6 +79,7 @@ from toyomacro.io.readers import (
     create_reader,
     detect_format,
     detect_mat_version,
+    is_peak_h5,
 )
 from toyomacro.io.readers.base_reader import (
     DECLARABLE_FIELDS,
@@ -231,6 +233,8 @@ __all__ = [
     "VAMASReader",
     "SkippedBlock",
     "NPLReader",
+    "PeakH5Reader",
+    "is_peak_h5",
     "create_reader",
     "detect_format",
     # Import pipeline

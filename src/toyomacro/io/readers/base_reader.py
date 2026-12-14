@@ -1,7 +1,7 @@
 """
 Base reader ABC and common data structures for XPS file format readers.
 
-All format-specific readers (PXT, SES, VAMAS, NPL) inherit from BaseReader
+All format-specific readers (PXT, SES, VAMAS, NPL, PEAK HDF5) inherit from BaseReader
 and produce RawSpectrumData as output.
 """
 
@@ -400,6 +400,13 @@ class BaseReader(ABC):
     - can_read(filepath) -> bool (static, for format detection)
     """
 
+    #: Revision of the rules by which this reader turns a file into
+    #: energies and intensities. A reader raises it when the same file
+    #: would now be read differently (another unit, scale or axis), so
+    #: that a file converted under the earlier rules is not reused as the
+    #: conversion of that input.
+    reading_rules: int = 1
+
     def __init__(self, filepath: str | Path):
         self.filepath = Path(filepath)
         if not self.filepath.exists():
@@ -459,21 +466,36 @@ _EXTENSION_MAP: dict[str, str] = {
 def detect_format(filepath: str | Path) -> str:
     """Auto-detect file format from extension.
 
+    ``.h5`` / ``.hdf5`` is the one extension shared by an instrument
+    format and Toyomacro's own files, so it is settled by content: a
+    Scienta Omicron PEAK spectrum file is ``'peak'``, and any other HDF5
+    file is not an instrument file.
+
     Args:
         filepath: Path to the data file.
 
     Returns:
-        Format string: 'pxt', 'ses', 'vamas', or 'npl'.
+        Format string: 'pxt', 'ses', 'vamas', 'npl', or 'peak'.
 
     Raises:
-        ValueError: If the extension is not recognized.
+        ValueError: If the extension is not recognized, or the file is
+            HDF5 but not a PEAK spectrum file.
     """
     ext = Path(filepath).suffix.lower()
+    if ext in (".h5", ".hdf5"):
+        from toyomacro.io.readers.peak_h5_reader import is_peak_h5
+
+        if is_peak_h5(filepath):
+            return "peak"
+        raise ValueError(
+            f"'{Path(filepath).name}' is HDF5 but not a Scienta Omicron PEAK "
+            "spectrum file; no reader applies to it"
+        )
     fmt = _EXTENSION_MAP.get(ext)
     if fmt is None:
         raise ValueError(
             f"Unrecognized file extension '{ext}'. "
-            f"Supported: {', '.join(sorted(_EXTENSION_MAP.keys()))}"
+            f"Supported: {', '.join(sorted([*_EXTENSION_MAP, '.h5', '.hdf5']))}"
         )
     return fmt
 
@@ -483,13 +505,15 @@ def create_reader(filepath: str | Path, format: str = "auto") -> BaseReader:
 
     Args:
         filepath: Path to the data file.
-        format: 'auto' (detect from extension), 'pxt', 'ses', 'vamas', or 'npl'.
+        format: 'auto' (see :func:`detect_format`), 'pxt', 'ses', 'vamas',
+            'npl', or 'peak'.
 
     Returns:
         A BaseReader subclass instance.
     """
     # Lazy imports to avoid circular dependencies
     from toyomacro.io.readers.npl_reader import NPLReader
+    from toyomacro.io.readers.peak_h5_reader import PeakH5Reader
     from toyomacro.io.readers.pxt_reader import PXTReader
     from toyomacro.io.readers.ses_reader import SESTxtReader
     from toyomacro.io.readers.vamas_reader import VAMASReader
@@ -502,6 +526,7 @@ def create_reader(filepath: str | Path, format: str = "auto") -> BaseReader:
         "ses": SESTxtReader,
         "vamas": VAMASReader,
         "npl": NPLReader,
+        "peak": PeakH5Reader,
     }
 
     reader_cls = reader_map.get(format)
