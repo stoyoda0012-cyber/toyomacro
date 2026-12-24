@@ -93,6 +93,29 @@ def _root_attr(f: h5py.File, name: str) -> Any:
     return _to_python(f.attrs[name]) if name in f.attrs else None
 
 
+def probe_peak_h5(filepath: str | Path) -> bool | None:
+    """:func:`is_peak_h5`, but None for a file that cannot be opened as HDF5.
+
+    Such a file may be a measurement that is damaged or held open by
+    another program, which is not the same as being something else.
+    """
+    try:
+        f = h5py.File(filepath, "r")
+    except OSError:
+        return None
+    try:
+        with f:
+            group = f.get(_DATA_GROUP)
+            return bool(
+                _root_attr(f, "vendor") == _VENDOR
+                and _root_attr(f, "type") == _FILE_TYPE
+                and isinstance(group, h5py.Group)
+                and isinstance(group.get("data"), h5py.Dataset)
+            )
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError, AttributeError):
+        return False  # opened, but not laid out as PEAK writes it
+
+
 def is_peak_h5(filepath: str | Path) -> bool:
     """Whether a file is a PEAK spectrum file, judged by its content.
 
@@ -102,17 +125,7 @@ def is_peak_h5(filepath: str | Path) -> bool:
     Toyomacro HDF5 file, any other HDF5 file, and a file that is not HDF5
     at all give False.
     """
-    try:
-        with h5py.File(filepath, "r") as f:
-            group = f.get(_DATA_GROUP)
-            return (
-                _root_attr(f, "vendor") == _VENDOR
-                and _root_attr(f, "type") == _FILE_TYPE
-                and isinstance(group, h5py.Group)
-                and isinstance(group.get("data"), h5py.Dataset)
-            )
-    except (OSError, KeyError, ValueError):
-        return False
+    return bool(probe_peak_h5(filepath))
 
 
 def _collect_scalars(f: h5py.File) -> dict[str, Any]:
@@ -180,7 +193,9 @@ def _axis_values(axis: h5py.Dataset, name: str, source: str) -> tuple[np.ndarray
     The stored values sit half a step from the centres (see the module
     docstring). They are used only when the attributes are missing or do
     not describe the dataset, and that is reported, because the axis is
-    then shifted by half a step against PEAK's other exports.
+    then shifted by half a step against PEAK's other exports. Attributes
+    that describe another axis than the stored one raise ``ValueError``:
+    which of the two is right cannot be told.
 
     Returns:
         The values, and whether they are the centres (False: the stored
@@ -193,7 +208,17 @@ def _axis_values(axis: h5py.Dataset, name: str, source: str) -> tuple[np.ndarray
         delta = coerce_optional_float(_to_python(attrs["delta"]), f"{name}@delta", source)
         count = coerce_optional_int(_to_python(attrs["count"]), f"{name}@count", source)
         if offset is not None and delta is not None and delta != 0 and count == stored.shape[0]:
-            return offset + delta * np.arange(count, dtype=np.float64), True
+            centres = offset + delta * np.arange(count, dtype=np.float64)
+            # 1% of a step: the files examined agree to 1e-11 of one. The
+            # second term is the rounding of an axis stored as float32.
+            allowed = 0.01 * abs(delta) + 1e-6 * float(np.max(np.abs(centres)))
+            if not np.all(np.abs(stored - (centres - delta / 2)) <= allowed):
+                raise ValueError(
+                    f"{source}: the stored values of '{name}' do not lie half a step "
+                    "from the channel centres its offset/delta describe; which of the "
+                    "two is the axis cannot be told"
+                )
+            return centres, True
     warnings.warn(
         f"{source}: '{name}' has no usable offset/delta/count; its stored values are "
         "used, which in PEAK files lie half a step from the channel centres",
@@ -221,10 +246,11 @@ class PeakH5Reader(BaseReader):
     """Reader for Scienta Omicron PEAK HDF5 spectrum files (``.h5``).
 
     The detector image is returned as ``specdata[n_energy, n_detector]``
-    with the energy axis and the detector axis exactly as the file stores
-    them: neither is reversed or rescaled. Both axes are channel centres
-    (``offset + delta * i``; see the module docstring for why the axis
-    datasets themselves are not used). PEAK stores the image with the
+    with both axes in the direction the file has them; neither is
+    reversed. They are channel centres (``offset + delta * i``; see the
+    module docstring for why the axis datasets themselves are not used),
+    and energies are in eV: an axis, excitation energy or pass energy in
+    ``meV`` or ``keV`` is converted, and that is recorded. PEAK stores the image with the
     detector dimension first, so the array is transposed, and that is
     recorded in ``transforms``.
 
@@ -246,11 +272,6 @@ class PeakH5Reader(BaseReader):
     def can_read(filepath: str | Path) -> bool:
         fp = Path(filepath)
         return fp.suffix.lower() in HDF5_EXTENSIONS and is_peak_h5(fp)
-
-    # 2: the energy axis is converted to eV by its unit, and its label is
-    # checked against the energy mode (1 read the numbers as eV and took
-    # the energy mode alone).
-    reading_rules = 2
 
     @property
     def n_regions(self) -> int:
@@ -312,6 +333,18 @@ class PeakH5Reader(BaseReader):
                 detector_label = _to_python(axis.attrs["label"]) if "label" in axis.attrs else None
 
             scalars = _collect_scalars(f)
+            setting_units = {
+                path: _to_python(f[path].attrs["units"])
+                for path in (_PATH_EXCITATION_ENERGY, _PATH_PASS_ENERGY)
+                if path in scalars and "units" in f[path].attrs
+            }
+            # Stated in a form _collect_scalars does not take (an array, say).
+            mode_node = f.get(_PATH_ENERGY_MODE)
+            mode_unread = (
+                _PATH_ENERGY_MODE not in scalars
+                and mode_node is not None
+                and not (isinstance(mode_node, h5py.Dataset) and not mode_node.size)
+            )
             root_attrs = {k: _to_python(v) for k, v in f.attrs.items()}
 
         transforms: list[ReaderTransform] = []
@@ -424,6 +457,34 @@ class PeakH5Reader(BaseReader):
                 consumed.add(path)
             return value
 
+        def energy_setting(path: str) -> float | None:
+            """An energy in eV; None if its unit is not one the reader knows."""
+            value = number(path)
+            if value is None or path not in setting_units:
+                return value
+            stated = str(setting_units[path]).strip()
+            if stated not in _EV_PER_UNIT:
+                consumed.discard(path)
+                warnings.warn(
+                    f"{src}: '{path}' is in {stated!r}, not one of "
+                    f"{', '.join(_EV_PER_UNIT)}; it is left unknown",
+                    ReaderWarning,
+                    stacklevel=4,
+                )
+                return None
+            if stated != "eV":
+                value *= _EV_PER_UNIT[stated]
+                transforms.append(
+                    ReaderTransform(
+                        name="energy_unit_conversion",
+                        parameters={"field": path, "from": stated, "to": "eV",
+                                    "factor": _EV_PER_UNIT[stated]},
+                        source="peak_h5_reader",
+                        reason="settings in eV",
+                    )
+                )
+            return value
+
         region = text(_PATH_REGION)
         lens_mode = text(_PATH_LENS_MODE)
         if lens_mode:
@@ -432,6 +493,10 @@ class PeakH5Reader(BaseReader):
         # the axis itself. They must not contradict each other: the importer
         # converts the axis by what is reported here.
         energy_scale = text(_PATH_ENERGY_MODE)
+        if mode_unread:
+            energy_scale = "(not a single text)"
+        elif not energy_scale and scalars.get(_PATH_ENERGY_MODE) not in (None, ""):
+            energy_scale = str(scalars[_PATH_ENERGY_MODE])
         label_scale = _stated_scale(str(energy_label) if energy_label is not None else None)
         mode_scale = _stated_scale(energy_scale)
         if mode_scale and label_scale and mode_scale != label_scale:
@@ -441,7 +506,9 @@ class PeakH5Reader(BaseReader):
             )
         if energy_scale and mode_scale is None:
             # A mode that is stated but names neither scale is not passed
-            # on as if it were one, and is not taken for kinetic energy.
+            # on as if it were one, and is not taken for kinetic energy. It
+            # stays in vendor_metadata, since it was not adopted.
+            consumed.discard(_PATH_ENERGY_MODE)
             problem = f"{src}: energy mode {energy_scale!r} names neither binding nor kinetic energy"
             if label_scale is None:
                 raise ValueError(f"{problem}, and the energy axis label does not say either")
@@ -459,15 +526,23 @@ class PeakH5Reader(BaseReader):
                 stacklevel=3,
             )
             energy_scale = "Kinetic"
+            transforms.append(
+                ReaderTransform(
+                    name="energy_scale_assumed",
+                    parameters={"scale": "Kinetic"},
+                    source="peak_h5_reader",
+                    reason="neither the energy mode nor the axis label states the scale",
+                )
+            )
 
-        excitation_energy = number(_PATH_EXCITATION_ENERGY)
+        excitation_energy = energy_setting(_PATH_EXCITATION_ENERGY)
         if excitation_energy is not None and excitation_energy <= 0:
             # PEAK writes 0 when no source energy was entered: not a fact.
             consumed.discard(_PATH_EXCITATION_ENERGY)
             excitation_energy = None
         if excitation_energy is not None:
             origins["excitation_energy"] = "file"
-        pass_energy = number(_PATH_PASS_ENERGY)
+        pass_energy = energy_setting(_PATH_PASS_ENERGY)
         if pass_energy is not None:
             origins["pass_energy"] = "file"
 

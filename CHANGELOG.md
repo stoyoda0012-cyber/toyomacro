@@ -30,19 +30,24 @@ archived on Zenodo for a citable DOI.
     usable `offset` / `delta` / `count` is read from the stored values
     with a `ReaderWarning`, and the axes read that way are recorded
     in the transform history (`axis_stored_values`), so the converted
-    file says so too.
+    file says so too. If the attributes and the stored values do not
+    lie that half step apart, the file is refused (`ValueError`).
   - The energy axis is returned in eV. Its unit is read from the axis:
     `meV` and `keV` are converted (recorded as
     `energy_unit_conversion`), any other unit raises `ValueError`, and
     an axis without a unit is taken as eV with a `ReaderWarning` and a
-    record of the assumption (`energy_unit_assumed`).
+    record of the assumption (`energy_unit_assumed`). The excitation
+    energy and the pass energy are converted by their own units in the
+    same way; one in an unknown unit is left unknown with a
+    `ReaderWarning`.
   - Whether the axis is binding or kinetic energy is stated twice in
     the file, by `energy_mode` and by the label of the axis. If the two
     contradict each other the file is refused (`ValueError`): the
     importer converts the axis by this statement. If `energy_mode` is
     missing, the label is used; with neither, the axis is taken as
-    kinetic energy with a `ReaderWarning`. An `energy_mode` that is
-    stated but names neither scale is not passed on: the label is used
+    kinetic energy with a `ReaderWarning` and a record of the
+    assumption (`energy_scale_assumed`). An `energy_mode` that is
+    stated but names neither scale, or is not a text, is not passed on: the label is used
     with a `ReaderWarning`, and without a label that says so the file
     is refused. `energy_scale` is reported as `"Binding"` or
     `"Kinetic"` however the file spells it (`binding`, `Binding
@@ -62,6 +67,21 @@ archived on Zenodo for a citable DOI.
     raise `ValueError`. The reader was checked against the `.ibw`,
     `.csv` and `.vms` exports of five laboratory Al Kα spectra in
     Transmission lens mode; an Angular-mode file has not been examined.
+  - The converted file is named `..._peak.h5` (`Si2p_0001.h5` gives
+    `Si2p_0001_peak.h5`), so it can stand beside its input and beside
+    the outputs of the `.ibw` and `.vms` exports of the same
+    measurement. It never replaces an existing file, not even its own
+    earlier output: `import_file` raises `ValueError` before writing,
+    and a conversion that fails leaves no file behind. To convert
+    again, remove the old file or give another output directory.
+  - `ensure_h5` returns an existing conversion of a PEAK file if it has
+    that name and records the size and SHA-256 of this very input
+    (`misc/source_fingerprint`; no path), whatever the time stamps say.
+    Any other file at that name raises `ValueError`. The record is
+    written only for what `ensure_h5` would itself make, not for data
+    handed in (`data=`) or an axis converted with `energy_scale`. With
+    `compress=True`, a conversion made without compression is returned
+    as it is.
 
 - **`VarProFitter`: caller-supplied background columns, fixed widths,
   and a leading-axis batch layout.** All three are opt-in; with the
@@ -100,123 +120,37 @@ archived on Zenodo for a citable DOI.
   that it was already a Toyomacro file; a PEAK spectrum file then failed
   later for want of `specdata`. Other HDF5 files are still returned
   untouched.
-- **`import_file` replaces an existing file only when it is the earlier
-  output of the same input.** It used to write over whatever stood at
-  the output name. Now every output records the input's file name,
-  region index, a content identifier (its size and SHA-256; no path),
-  the number of regions the reader found and whether it is the plain
-  file or the compressed copy, and an existing file is replaced only if
-  all of these match; otherwise
-  `ValueError` is raised before anything is written. That covers the
-  input itself (an HDF5 input can share its name with the output), a
-  PEAK or other instrument HDF5 file, the output of another input with
-  the same stem (`Si2p.ibw` and `Si2p.vms` both give `Si2p.h5`), a
-  same-named input in another directory (or the same input after it
-  changed), and a symbolic or hard link to another file. With
-  `compress=True` the `_compressed` name is checked in the same way
-  before the plain file is started. An output that does not record its
-  input, as one made by an earlier version does not, or whose
-  `/provenance` lacks an integer `source_region_index` or the form of
-  the file, is not replaced either: remove it or choose another output directory. A new keyword
-  `reserved` names further paths the output must not take, and is
-  updated with the paths the call writes. An import from data handed
-  in (`data=`, with or without `reader=`) records no region count: a
-  reader passed along does not say which of its regions the data is. It
-  replaces only the output of another such import, and an import
-  through a reader does not replace its output. An output of a reader
-  import must also record the index the reader gave its region: one
-  with a region count but no such index is not replaced.
-- **A converted file records the rules its reader read by, and is
-  reused or replaced only under the same rules.** The content of an
-  input does not say how its axes were interpreted, so a file converted
-  before a reader changed (a PEAK energy axis in `meV` read as eV, say)
-  would otherwise be returned as the conversion of that input. Readers
-  carry a new class attribute `reading_rules` (1 by default; 2 for
-  `PeakH5Reader`), `import_file` records it in `/provenance`, and
-  `ensure_h5` and `import_file` raise `ValueError` for an existing file
-  converted under other rules, which is kept: remove it or choose
-  another output directory. A file without the record counts as
-  rules 1.
-- **`import_file` writes under temporary names and renames when
-  complete.** A write or compression that failed partway used to leave a
-  partly written file at the output name, and the next `ensure_h5`
-  could return it: a failed re-conversion turned a good output into a
-  file of zeros. The plain and compressed files are now written to
-  hidden temporary files beside them and take their final names only when
-  complete; on failure the earlier outputs stay as they were and no
-  temporary file is left. That holds for the renames too: if the
-  compressed copy cannot take its name, the plain file that already did
-  gives it back to the earlier one. If that cannot be done either, the
-  copy kept of the earlier file stays in the directory under a hidden
-  name, which the error gives. A failed compression still returns the plain
-  file, as before.
-- **`import_folder` no longer lets one input replace another's
-  output.** PEAK writes one measurement as `.h5`, `.ibw` and `.vms`
-  with the same stem, and these can give the same output name; so can
-  names that differ only in case on a file system that ignores case,
-  and one input's plain output and another's `_compressed` copy. The
-  first input is written and the later ones are reported as `FAILED`
-  and left out of the returned list; before, each replaced the last and
-  all were reported as converted, so a `.vms` slice could take the place
-  of an 800-slice image.
-- **`ensure_h5` reuses existing files only if they are the conversion
-  that was asked for.** The name and modification time used to be
-  enough, so a PEAK `x.h5` newer than `x.ibw`, the output of `x.ibw`
-  when `x.vms` was asked for, or the output of a same-named file in
-  another directory was returned as the converted file. Now the files
-  must record this input (name, content identifier and the number of
-  regions the input really holds) and be of the
-  form asked for (plain, or compressed with `compress=True`, as the file
-  records it). They are taken region by region, by the index the
-  reader gives the region (in a VAMAS file whose first block is skipped
-  this is not the file's own numbering, and a second call used to
-  return one region twice): a region without such a file is converted,
-  and one that has it is left alone, so fit results saved in it are
-  kept. With `compress=True`, a region that has its plain file gets the
-  compressed copy made from that file, which is not imported again. A
-  compressed copy from an earlier conversion than the plain file beside
-  it (left when a later import could not compress, say) is not
-  returned, and not replaced: `ValueError` asks for it to be removed.
-  In a multi-region input that region is instead left out with a
-  `RegionImportWarning` and the others are returned. The conversion a
-  copy belongs to is all that is compared: fit results saved in the
-  plain file after its compressed copy was made are not carried into
-  that copy, which is returned as it is. When the usual name of a
-  region's copy is the name of another region's file (the copy of
-  `Survey` in `compressed.vms` and the plain file of
-  `Survey_compressed`), the copy is numbered
-  (`..._2_compressed.h5`). When several compressed copies of a region
-  lie in the directory, the one made from the plain file's conversion
-  is returned as it is, also when a copy of another conversion is
-  newer. The modification time of the input is no longer compared with
-  that of a converted file (among converted files that qualify alike,
-  the newest is still the one taken):
-  an input that was copied, restored or written again with the same
-  content finds its converted files, where a newer time stamp used to
-  have them converted again and the fit results in them lost; an input
-  whose content changed does not match them at all. The files are
-  returned in region order. The
-  input is now parsed and hashed on every call, also when everything is
-  already converted. When the name is taken by another input's
-  output, the conversion fails with `ValueError`. Converted files made by
-  an earlier version record none of these, so they are no longer reused: the next `ensure_h5` on
-  their input raises `ValueError` until they are removed or another
-  output directory is given.
-- **`compress_h5_file_streaming` marks its output as the compressed
-  copy.** A converted file records its form in `/provenance`
-  (`output_form`), and the compressed copy now says `compressed`
-  whoever ran the compression, `toyomacro convert` included. The mark
-  is set only in files that carry the record.
-- **Regions of one file are numbered apart without regard to case, and
-  with their compressed copies counted.** `Survey` and `survey` used to
-  give one file on a case-insensitive file system, and with
-  `compress=True` the compressed copy of `Survey` and the plain output
-  of `Survey_compressed` met at one name. The later region now gets a
-  `_2` suffix on every platform.
+- **The importer refuses to write over a PEAK measurement file.** An
+  output of any format could take the name of one, since both end in
+  `.h5` (`Si2p_0001.ibw` writes `Si2p_0001.h5`, the name PEAK gave the
+  measurement itself). `import_file` now raises `ValueError` before
+  writing if an output path, or its `_compressed` copy, is the input, a
+  PEAK file, a file converted from one, a link to any of these, or an
+  HDF5 file that cannot be opened. `ensure_h5` does not take such a file
+  for an earlier output either. Give another output directory in that
+  case. An existing output that is damaged used to be replaced and now
+  has to be removed first. Otherwise the formats read before keep their
+  rules: a new import replaces the earlier output, and `ensure_h5`
+  reuses by name and modification time.
+- **`toyomacro convert` leaves PEAK measurement files out** and says so,
+  instead of rewriting them and counting them as converted.
 - The importer takes the detector role from the dimension beside
   `"energy"` in `dimension_roles`, not from its second entry, so a
   reader may state the roles in the file's own dimension order. The
   existing readers put energy first and are unaffected.
+
+### Fixed
+
+- **Intensities that are not whole numbers are no longer cut off by
+  `"full"` compression.** Spectra within 0–65535 were converted to
+  `uint16` without a look at their fractions, so 0.7 became 0 and an
+  image normalised to 0–1 became almost all zeros; `import_file`
+  compresses by default. Such spectra now stay in `specdata` as float32,
+  as spectra outside the range already did
+  (`compress_h5_file_streaming` and `voigtfit.h5io.compress_h5_file`).
+  Whole-number spectra are stored as before. Files already compressed
+  cannot be restored; the uncompressed file beside them still holds the
+  values.
 
 ## [0.7.0] - 2026-10-25
 

@@ -594,6 +594,8 @@ def _convert_specdata_streaming(
     """Convert specdata float32 -> uint16 in streaming chunks.
 
     Reads input specdata in chunks to avoid loading 14+ GB into memory.
+    Values that uint16 cannot hold exactly (outside 0-65535, or not whole
+    numbers) are not converted: the float32 ``specdata`` is copied instead.
 
     Args:
         f_in: Input HDF5 file (read-only)
@@ -630,7 +632,7 @@ def _convert_specdata_streaming(
     original_bytes = n_spectra * n_energy * 4  # float32
     compressed_bytes = n_spectra * n_energy * 2  # uint16
     max_count = 0
-    skipped = False
+    skipped: str | None = None
 
     # Stream in chunks
     n_chunks = (n_spectra + chunk_size - 1) // chunk_size
@@ -651,7 +653,17 @@ def _convert_specdata_streaming(
             # Clean up partial output
             del f_out["specdata_uint16"]
             del f_out["specdata_uint16_energy"]
-            skipped = True
+            skipped = "out_of_range"
+            break
+        if np.any(chunk != np.floor(chunk)):
+            if verbose:
+                print(
+                    f"  WARNING: specdata is not whole numbers at rows {start}-{end}. "
+                    "Skipping specdata conversion."
+                )
+            del f_out["specdata_uint16"]
+            del f_out["specdata_uint16_energy"]
+            skipped = "not_integer"
             break
 
         max_count = max(max_count, int(chunk_max))
@@ -664,7 +676,7 @@ def _convert_specdata_streaming(
     if skipped:
         # Copy original specdata as-is
         f_in.copy("specdata", f_out, "specdata")
-        return {"skipped": True, "reason": "out_of_range"}
+        return {"skipped": True, "reason": skipped}
 
     ds_out.attrs["max_count"] = max_count
     f_out.flush()
@@ -735,13 +747,6 @@ def compress_h5_file_streaming(
         # Copy root-level attributes
         for key, val in f_in.attrs.items():
             f_out.attrs[key] = val
-
-        # A converted file records whether it is the plain file or the
-        # compressed copy (see toyomacro.io.importer); the copy says so
-        # itself, whoever asked for the compression.
-        prov = f_out.get("provenance")
-        if isinstance(prov, h5py.Group) and "output_form" in prov.attrs:
-            prov.attrs["output_form"] = "compressed"
 
         # --- Tier 1: fitpara -> int16 + column-wise + LZ4 (streaming) ---
         if "fitpara" in f_in and isinstance(f_in["fitpara"], h5py.Dataset):
@@ -834,7 +839,8 @@ def convert_folder(
     """Convert all HDF5 files in a folder to compressed format.
 
     Output goes to a separate folder (default: {input_folder}_compressed).
-    Original files are never modified.
+    Original files are never modified. Scienta Omicron PEAK measurement
+    files are left out: they are inputs of the importer, not converted files.
 
     Args:
         input_folder: Folder containing original HDF5 files
@@ -857,7 +863,14 @@ def convert_folder(
         output_folder = Path(output_folder)
 
     # Find HDF5 files (exclude fitresult_* for now — those are output files)
-    h5_files = sorted(input_folder.glob("*.h5"))
+    from toyomacro.io.readers.peak_h5_reader import is_peak_h5
+
+    h5_files = []
+    for h5_file in sorted(input_folder.glob("*.h5")):
+        if is_peak_h5(h5_file):
+            print(f"Skipped {h5_file.name}: PEAK measurement file (use 'toyomacro import')")
+        else:
+            h5_files.append(h5_file)
     if not h5_files:
         print(f"No .h5 files found in {input_folder}")
         return {"files": [], "total_input_mb": 0, "total_output_mb": 0}

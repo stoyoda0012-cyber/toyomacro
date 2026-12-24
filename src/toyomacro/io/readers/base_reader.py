@@ -400,13 +400,6 @@ class BaseReader(ABC):
     - can_read(filepath) -> bool (static, for format detection)
     """
 
-    #: Revision of the rules by which this reader turns a file into
-    #: energies and intensities. A reader raises it when the same file
-    #: would now be read differently (another unit, scale or axis), so
-    #: that a file converted under the earlier rules is not reused as the
-    #: conversion of that input.
-    reading_rules: int = 1
-
     def __init__(self, filepath: str | Path):
         self.filepath = Path(filepath)
         if not self.filepath.exists():
@@ -483,10 +476,16 @@ def detect_format(filepath: str | Path) -> str:
     """
     ext = Path(filepath).suffix.lower()
     if ext in (".h5", ".hdf5"):
-        from toyomacro.io.readers.peak_h5_reader import is_peak_h5
+        from toyomacro.io.readers.peak_h5_reader import probe_peak_h5
 
-        if is_peak_h5(filepath):
+        state = probe_peak_h5(filepath)
+        if state:
             return "peak"
+        if state is None:
+            raise ValueError(
+                f"'{Path(filepath).name}' cannot be opened as HDF5 (damaged, "
+                "in use by another program, or not HDF5)"
+            )
         raise ValueError(
             f"'{Path(filepath).name}' is HDF5 but not a Scienta Omicron PEAK "
             "spectrum file; no reader applies to it"

@@ -389,12 +389,14 @@ def write_peak_h5(
         definition["acquisition_mode"] = np.bytes_("Image")
         if pass_energy is not None:
             definition["pass_energy"] = np.float64(pass_energy)
+            definition["pass_energy"].attrs["units"] = np.bytes_("eV")
         log = f.create_group("acquisition/spectrum_log")
         if start_time is not None:
             log["start_time"] = np.bytes_(start_time)
         source = f.create_group("instrument/analyser/excitation_source")
         if excitation_energy is not None:
             source["energy"] = np.float64(excitation_energy)
+            source["energy"].attrs["units"] = np.bytes_("eV")
         f["instrument/analyser/model"] = np.bytes_("SYNTH")
         f["sample/name"] = np.bytes_("synthetic sample")
         f["user/name"] = np.bytes_("synthetic user")

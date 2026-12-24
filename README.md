@@ -455,7 +455,10 @@ as data — are written up in
   the extension with Toyomacro's own HDF5 files; the layout read is that
   of files with root `version` 5, the only one examined. The JSON wave
   note PEAK writes into its `.ibw` export is not parsed: such a file is
-  read for its array and axes only.
+  read for its array and axes only, and its energy axis is labelled
+  kinetic energy even when it is binding energy. Import the `.h5` instead.
+  The conversion of a PEAK file is named `..._peak.h5` and never replaces
+  an existing file.
 
 ## Development
 
@@ -475,7 +478,7 @@ Twelve tests assert a throughput or an elapsed time. They fail on
 hardware slower than the machine their thresholds were set on, which is
 not a defect in the library, so they carry the `perf` marker and
 `-m "not perf"` drops them. Use it when you are working on a laptop and
-want the other 2,943 tests to mean what they say; do not use it to
+want the other 2,933 tests to mean what they say; do not use it to
 decide that a change is safe, because two of the twelve are the only
 guard on the compression codec's decode path.
 

@@ -9,7 +9,6 @@ are told apart from Toyomacro's own files in the importer.
 
 from __future__ import annotations
 
-import os
 import warnings
 from datetime import datetime
 
@@ -17,7 +16,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tests._synthetic_files import write_ibw, write_peak_h5
+from tests._synthetic_files import write_peak_h5
 from toyomacro.io.importer import (
     ImportConfig,
     ensure_h5,
@@ -96,6 +95,25 @@ class TestDetection:
         f.write_bytes(b"not an hdf5 file")
         assert not is_peak_h5(f)
 
+    def test_a_file_that_cannot_be_opened_is_not_called_something_else(self, tmp_path):
+        f = tmp_path / "locked.h5"
+        f.write_bytes(b"in use, or damaged")
+        with pytest.raises(ValueError, match="cannot be opened as HDF5"):
+            detect_format(f)
+
+    @pytest.mark.parametrize("error", [TypeError, RuntimeError])
+    def test_an_attribute_h5py_cannot_read_does_not_stop_a_scan(
+        self, tmp_path, monkeypatch, error
+    ):
+        import toyomacro.io.readers.peak_h5_reader as module
+
+        def fail(*args):
+            raise error("no conversion path")
+
+        f = _toyomacro_h5(tmp_path)
+        monkeypatch.setattr(module, "_root_attr", fail)
+        assert not is_peak_h5(f)
+
     @pytest.mark.parametrize("broken", ["scalar", "no_data"])
     def test_vendor_and_type_alone_are_not_enough(self, tmp_path, broken):
         f = _peak(tmp_path)
@@ -155,6 +173,28 @@ class TestArrays:
         with pytest.warns(ReaderWarning, match="x_axis"):
             data = PeakH5Reader(f).read()
         np.testing.assert_allclose(data.energy, _energy() + 0.25)
+
+    @pytest.mark.parametrize("axis", ["x_axis", "y_axis"])
+    @pytest.mark.parametrize("attr, change", [("offset", 0.5), ("delta", 0.1)])
+    def test_axis_scaling_that_contradicts_the_stored_axis_is_refused(
+        self, tmp_path, axis, attr, change
+    ):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            h[f"acquisition/spectrum/data/{axis}"].attrs[attr] += change
+        with pytest.raises(ValueError, match=f"'{axis}' do not lie half a step"):
+            PeakH5Reader(f).read()
+
+    def test_an_axis_stored_in_single_precision_is_not_a_contradiction(self, tmp_path):
+        energy = 1486.7 - 0.01 * np.arange(N_E)
+        f = _peak(tmp_path, energy=energy)
+        with h5py.File(f, "r+") as h:
+            group = h["acquisition/spectrum/data"]
+            stored, attrs = group["x_axis"][()], dict(group["x_axis"].attrs)
+            del group["x_axis"]
+            group["x_axis"] = stored.astype(np.float32)
+            group["x_axis"].attrs.update(attrs)
+        np.testing.assert_allclose(PeakH5Reader(f).read().energy, energy, rtol=0, atol=1e-9)
 
     def test_stored_orientation_and_transposition_are_recorded(self, tmp_path):
         data = PeakH5Reader(_peak(tmp_path)).read()
@@ -330,10 +370,22 @@ class TestEnergyAxisStatements:
             h[self.MODE] = np.bytes_("Fixed")
         # The label says which scale: it is used, and the mode is reported.
         with pytest.warns(ReaderWarning, match="energy mode 'Fixed' names neither"):
-            assert PeakH5Reader(f).read().metadata.energy_scale == "Binding"
+            md = PeakH5Reader(f).read().metadata
+        assert md.energy_scale == "Binding"
+        assert md.vendor_metadata[self.MODE] == "Fixed"  # not adopted, so not lost
         with h5py.File(f, "r+") as h:
             h[self.AXIS].attrs["label"] = np.bytes_("Energy")
         with pytest.raises(ValueError, match="energy mode 'Fixed' names neither"):
+            PeakH5Reader(f).read()
+
+    @pytest.mark.parametrize("value", [3, np.array([b"Binding", b"Kinetic"])])
+    def test_an_energy_mode_that_is_not_a_text_is_not_an_absent_one(self, tmp_path, value):
+        f = _peak(tmp_path)
+        with h5py.File(f, "r+") as h:
+            del h[self.MODE]
+            h[self.MODE] = value
+            h[self.AXIS].attrs["label"] = np.bytes_("Energy")
+        with pytest.raises(ValueError, match="names neither"):
             PeakH5Reader(f).read()
 
     @pytest.mark.parametrize("scale", ["Binding", "Kinetic"])
@@ -353,6 +405,8 @@ class TestEnergyAxisStatements:
         with pytest.warns(ReaderWarning, match="energy mode not stated"):
             data = PeakH5Reader(f).read()
         assert data.metadata.energy_scale == "Kinetic"
+        (record,) = [t for t in data.transforms if t.name == "energy_scale_assumed"]
+        assert record.parameters == {"scale": "Kinetic"}
 
     @pytest.mark.parametrize("unit, factor", [("meV", 1e-3), ("keV", 1e3), ("eV", 1.0)])
     def test_the_axis_is_returned_in_ev(self, tmp_path, unit, factor):
@@ -386,52 +440,34 @@ class TestEnergyAxisStatements:
         assert record.parameters == {"unit": "eV"}
 
 
-class TestConversionsUnderEarlierReadingRules:
-    """The content of an input does not say how its axis was read."""
+class TestSettingsInOtherUnits:
+    PATHS = {
+        "excitation_energy": "instrument/analyser/excitation_source/energy",
+        "pass_energy": "acquisition/spectrum_definition/pass_energy",
+    }
 
-    AXIS = "acquisition/spectrum/data/x_axis"
-
-    def _first_energy(self, path) -> float:
-        with h5py.File(path, "r") as h:
-            return float(h["specdata"][0, 0])  # first point of the energy row
-
-    def test_an_axis_in_mev_converted_before_units_were_read(self, tmp_path):
-        f = _peak(tmp_path, energy=_energy() * 1000.0)
+    @pytest.mark.parametrize("field, value", [("excitation_energy", 1486.7), ("pass_energy", 100.0)])
+    def test_a_setting_is_returned_in_ev(self, tmp_path, field, value):
+        path = self.PATHS[field]
+        f = _peak(tmp_path, **{field: value / 1000.0})
         with h5py.File(f, "r+") as h:
-            h[self.AXIS].attrs["units"] = np.bytes_("meV")
-        (out,) = ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
-        assert ensure_h5(f, element="Si2p", output_dir=tmp_path / "out") == [out]
-        with h5py.File(out, "a") as h:  # as written before the rules were recorded
-            del h["provenance"].attrs["reading_rules"]
-            h["specdata"][0] = h["specdata"][0] * 1000.0  # the axis as it was read then
-        before = out.read_bytes()
+            h[path].attrs["units"] = np.bytes_("keV")
+        data = PeakH5Reader(f).read()
+        assert getattr(data.metadata, field) == pytest.approx(value)
+        (record,) = [t for t in data.transforms if t.name == "energy_unit_conversion"]
+        assert record.parameters == {"field": path, "from": "keV", "to": "eV", "factor": 1e3}
 
-        with pytest.raises(ValueError, match="earlier rules"):
-            ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
-        with pytest.raises(ValueError, match="earlier rules"):
-            import_file(f, tmp_path / "out", ImportConfig(element="Si2p", compress=False))
-        assert out.read_bytes() == before
-        (new,) = ensure_h5(f, element="Si2p", output_dir=tmp_path / "new")
-        assert self._first_energy(new) == pytest.approx(_energy()[0])
-
-    def test_a_scale_conflict_converted_before_it_was_checked(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("field", ["excitation_energy", "pass_energy"])
+    def test_a_setting_in_an_unknown_unit_is_left_unknown(self, tmp_path, field):
+        path = self.PATHS[field]
         f = _peak(tmp_path)
         with h5py.File(f, "r+") as h:
-            h[self.AXIS].attrs["label"] = np.bytes_("Kinetic Energy")
-        import toyomacro.io.readers.peak_h5_reader as module
-
-        real = module._stated_scale
-        with monkeypatch.context() as earlier:  # the reader before it read the label
-            earlier.setattr(module, "_stated_scale",
-                            lambda text: None if "Energy" in (text or "") else real(text))
-            earlier.setattr(module.PeakH5Reader, "reading_rules", 1)
-            (out,) = ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
-            assert ensure_h5(f, element="Si2p", output_dir=tmp_path / "out") == [out]
-        before = out.read_bytes()
-
-        with pytest.raises(ValueError, match="energy axis is labelled"):
-            ensure_h5(f, element="Si2p", output_dir=tmp_path / "out")
-        assert out.read_bytes() == before
+            h[path].attrs["units"] = np.bytes_("nm")
+        with pytest.warns(ReaderWarning, match="left unknown"):
+            md = PeakH5Reader(f).read().metadata
+        assert getattr(md, field) is None
+        assert field not in md.field_origins
+        assert path in md.vendor_metadata
 
 
 class TestMetadataDefaults:
@@ -484,7 +520,7 @@ class TestImporter:
     def test_import_file_end_to_end(self, tmp_path):
         f = _peak(tmp_path, detector_unit="deg", lens_mode="Angular")
         result = import_file(f, tmp_path / "out", ImportConfig(element="Si2p", compress=False))
-        assert result.output_path.name == "Si2p_in.h5"
+        assert result.output_path.name == "Si2p_in_peak.h5"
         assert (result.n_energy, result.n_spectra) == (N_E, N_D)
         assert result.metadata["source_format"] == "scienta_peak_h5"
         assert result.metadata["original_shape"] == [N_D, N_E]
@@ -504,50 +540,6 @@ class TestImporter:
         with h5py.File(result.output_path, "r") as h:
             assert int(np.ravel(h["misc/dim0_is_angle"][()])[0]) == 0
 
-    def test_input_is_never_overwritten(self, tmp_path):
-        f = _peak(tmp_path, name="Si2p.h5")
-        before = f.read_bytes()
-        with pytest.raises(ValueError, match="would overwrite the input file"):
-            import_file(f, tmp_path, ImportConfig(element="Si2p", compress=False))
-        assert f.read_bytes() == before
-
-    def test_ensure_h5_converts_a_peak_file_and_reuses_the_result(self, tmp_path):
-        f = _peak(tmp_path, name="0001 Si 2p.h5")
-        first = ensure_h5(f)
-        assert [p.name for p in first] == ["Si2p_0001 Si 2p.h5"]
-        assert is_peak_h5(f) and not is_peak_h5(first[0])
-        mtime = first[0].stat().st_mtime_ns
-        assert ensure_h5(f) == first
-        assert first[0].stat().st_mtime_ns == mtime
-
-    def test_ensure_h5_does_not_take_a_neighbouring_peak_file_for_its_output(self, tmp_path):
-        # "X_0001.h5" ends with "_0001" but is another instrument file.
-        f = _peak(tmp_path, name="0001.h5")
-        other = _peak(tmp_path, name="X_0001.h5")
-        out = ensure_h5(f, element="Si2p")
-        assert other not in out and f not in out
-        assert not is_peak_h5(out[0])
-
-    def test_a_neighbouring_peak_file_is_never_overwritten(self, tmp_path):
-        # The output name "Si2p_0001.h5" is another measurement's original.
-        f = _peak(tmp_path, name="0001.h5")
-        other = _peak(tmp_path, name="Si2p_0001.h5", image=_image() + 1.0)
-        before = other.read_bytes()
-        with pytest.raises(ValueError, match="PEAK measurement file"):
-            ensure_h5(f, element="Si2p")
-        assert other.read_bytes() == before
-
-    def test_ensure_h5_of_another_format_does_not_reuse_a_peak_file(self, tmp_path):
-        # A PEAK "x.h5" newer than "x.ibw" is a measurement, not its output.
-        ibw = write_ibw(tmp_path / "0001.ibw", _image(), "")
-        peak = _peak(tmp_path, name="0001.h5")
-        os.utime(peak, (ibw.stat().st_mtime + 10,) * 2)
-        before = peak.read_bytes()
-        out = ensure_h5(ibw, element="Si2p")
-        assert peak not in out
-        assert not is_peak_h5(out[0])
-        assert peak.read_bytes() == before
-
     def test_import_folder_does_not_let_one_export_replace_another(self, tmp_path, capsys):
         # One measurement exported twice gives the same output name.
         src = tmp_path / "in"
@@ -555,9 +547,9 @@ class TestImporter:
         _peak(src, name="0314 Si 2p.h5")
         _peak(src, name="0314 Si 2p.hdf5", image=_image() + 1.0)
         results = import_folder(src, tmp_path / "out", ImportConfig(element="Si2p", compress=False))
-        assert [r.output_path.name for r in results] == ["Si2p_0314 Si 2p.h5"]
+        assert [r.output_path.name for r in results] == ["Si2p_0314 Si 2p_peak.h5"]
         out = capsys.readouterr().out
-        assert "0314 Si 2p.hdf5 FAILED" in out and "already written" in out
+        assert "0314 Si 2p.hdf5 FAILED" in out and "already exists" in out
         with h5py.File(results[0].output_path, "r") as h:
             np.testing.assert_allclose(h["specdata"][1:], _image().T)
 
@@ -573,7 +565,7 @@ class TestImporter:
         _peak(src, name="0001 Si 2p.h5")
         _toyomacro_h5(src, name="Si2p_fitted.h5")
         results = import_folder(src, tmp_path / "out", ImportConfig(element="Si2p", compress=False))
-        assert [r.output_path.name for r in results] == ["Si2p_0001 Si 2p.h5"]
+        assert [r.output_path.name for r in results] == ["Si2p_0001 Si 2p_peak.h5"]
         assert "FAILED" not in capsys.readouterr().out
 
     def test_cli_accepts_the_format(self, tmp_path, monkeypatch):
@@ -586,4 +578,4 @@ class TestImporter:
         with warnings.catch_warnings():
             warnings.simplefilter("error", ReaderWarning)
             main()
-        assert (out / "Si2p_in.h5").exists()
+        assert (out / "Si2p_in_peak.h5").exists()
