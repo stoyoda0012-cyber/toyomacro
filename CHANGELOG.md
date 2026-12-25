@@ -81,7 +81,11 @@ archived on Zenodo for a citable DOI.
     written only for what `ensure_h5` would itself make, not for data
     handed in (`data=`) or an axis converted with `energy_scale`. With
     `compress=True`, a conversion made without compression is returned
-    as it is.
+    as it is; if both forms exist, the one that holds fit results is
+    returned, or the one written last if both do.
+  - Data read from a PEAK file and handed to `import_file` (`data=`) are
+    refused with `ValueError` if the file is gone or cannot be opened
+    at that time.
 
 - **`VarProFitter`: caller-supplied background columns, fixed widths,
   and a leading-axis batch layout.** All three are opt-in; with the
@@ -126,12 +130,17 @@ archived on Zenodo for a citable DOI.
   measurement itself). `import_file` now raises `ValueError` before
   writing if an output path, or its `_compressed` copy, is the input, a
   PEAK file, a file converted from one, a link to any of these, or an
-  HDF5 file that cannot be opened. `ensure_h5` does not take such a file
-  for an earlier output either. Give another output directory in that
-  case. An existing output that is damaged used to be replaced and now
-  has to be removed first. Otherwise the formats read before keep their
-  rules: a new import replaces the earlier output, and `ensure_h5`
-  reuses by name and modification time.
+  HDF5 file that is not empty and cannot be opened. Give another output
+  directory in that case. An existing output that is damaged used to be
+  replaced and now has to be removed first. `ensure_h5` does not take a
+  PEAK file or a file converted from one for an earlier output of
+  another format, as far as it can open them to tell; a file that cannot
+  be opened is still returned by its name and time. If such a file holds
+  the output name of one region of a multi-region input, `ensure_h5`
+  warns with every call (`RegionImportWarning`), not only the first, and
+  says how to import that region alone. Otherwise the formats read
+  before keep their rules: a new import replaces the earlier output, and
+  `ensure_h5` reuses by name and modification time.
 - **`toyomacro convert` leaves PEAK measurement files out** and says so,
   instead of rewriting them and counting them as converted.
 - The importer takes the detector role from the dimension beside
@@ -151,6 +160,10 @@ archived on Zenodo for a citable DOI.
   Whole-number spectra are stored as before. Files already compressed
   cannot be restored; the uncompressed file beside them still holds the
   values.
+- **A streaming fit of a compressed file no longer keeps the fit of its
+  input beside its own.** The output was given a copy of the input's
+  `fitpara_compressed` next to the new `fitpara`, so a reader of the
+  compressed form found the old values.
 
 ## [0.7.0] - 2026-10-25
 

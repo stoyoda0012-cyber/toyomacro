@@ -15,6 +15,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
+import warnings
+from contextlib import contextmanager
 
 import h5py
 import numpy as np
@@ -24,10 +28,18 @@ import toyomacro.io.compression as compression
 from tests._synthetic_files import vamas_iso_block, write_ibw, write_peak_h5, write_vamas_iso
 from toyomacro.io.compression import convert_folder
 from toyomacro.io.hdf5_cache import HDF5Cache
-from toyomacro.io.importer import ImportConfig, ensure_h5, import_file, import_folder
+from toyomacro.io.importer import (
+    ImportConfig,
+    RegionImportWarning,
+    ensure_h5,
+    import_file,
+    import_folder,
+)
 from toyomacro.io.readers import create_reader, is_peak_h5
 from toyomacro.io.writers.hdf5_writer import HDF5Writer
+from toyomacro.io.writers.streaming_writer import StreamingFitparaWriter, StreamingWriterConfig
 from toyomacro.voigtfit.h5io import compress_h5_file
+from toyomacro.voigtfit.integration import DepthProfilerBridge
 
 N_E, N_D = 16, 3
 
@@ -74,6 +86,20 @@ def _fit_value(path) -> float:
 
 def _newer(path, than) -> None:
     os.utime(path, (than.stat().st_mtime + 10,) * 2)
+
+
+@contextmanager
+def _held_open(path, mode):
+    """Another process has the file open. A lock may not be enforced everywhere."""
+    code = ("import h5py, sys; f = h5py.File(sys.argv[1], sys.argv[2]); "
+            "print('open', flush=True); sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-c", code, str(path), mode], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        assert p.stdout.readline().strip() == "open"
+        try:
+            yield
+        finally:
+            p.stdin.close()
 
 
 def _names(directory) -> list[str]:
@@ -128,6 +154,34 @@ class TestOtherFormatsKeepTheirRules:
         assert _level(found.path) == 900.0
 
 
+    def test_an_empty_file_left_by_a_failed_compression_is_replaced(self, tmp_path):
+        src, out = _ibw(tmp_path / "Si2p.ibw", 100.0), tmp_path / "out"
+        packed = import_file(src, out, _cfg(True)).output_path
+        packed.write_bytes(b"")
+        _ibw(src, 900.0)
+        assert import_file(src, out, _cfg(True)).output_path == packed
+        assert _level(packed) == 900.0
+
+    def test_after_an_import_while_the_compressed_copy_was_open(self, tmp_path):
+        src, out = _ibw(tmp_path / "Si2p.ibw", 100.0), tmp_path / "out"
+        packed = import_file(src, out, _cfg(True)).output_path
+        with _held_open(packed, "r"):
+            import_file(src, out, _cfg(True))
+        _ibw(src, 900.0)
+        assert _level(import_file(src, out, _cfg(True)).output_path) == 900.0
+
+    @pytest.mark.parametrize("given", ["data", "reader"])
+    def test_an_input_that_is_gone_after_it_was_read(self, tmp_path, given):
+        src, out = _ibw(tmp_path / "Si2p.ibw", 100.0), tmp_path / "out"
+        reader = create_reader(src)
+        kwargs = {"reader": reader} if given == "reader" else {"data": reader.read()}
+        reader.read()
+        first = import_file(src, out, _cfg(), **kwargs).output_path
+        src.unlink()
+        assert import_file(src, out, _cfg(), **kwargs).output_path == first
+        assert _level(first) == 100.0
+
+
 class TestProtectedFilesAreNotReplaced:
     @pytest.mark.parametrize("name", ["Si2p.h5", "Si2p_compressed.h5"],
                              ids=["plain", "compressed"])
@@ -176,6 +230,26 @@ class TestProtectedFilesAreNotReplaced:
             ensure_h5(other)
         assert (_level(out), _fit_value(out)) == (700.0, 42.125)
 
+    @pytest.mark.parametrize("state", ["gone", "unreadable", "in use"])
+    def test_peak_data_whose_file_cannot_be_opened_now(self, tmp_path, state, monkeypatch):
+        import toyomacro.io.importer as importer
+
+        out = tmp_path / "out"
+        kept = import_file(_ibw(tmp_path / "0001.ibw", 100.0), out, _cfg()).output_path
+        _mark_fitted(kept)
+        src = _peak(tmp_path / "0001.h5", 300.0)
+        data = create_reader(src).read()
+        if state == "gone":
+            src.unlink()
+        elif state == "unreadable":
+            src.write_bytes(b"in use, or damaged")
+        else:  # as a file locked by another program looks to this one
+            monkeypatch.setattr(importer, "is_peak_h5", lambda path: False)
+        with pytest.raises(ValueError, match="gone or cannot be opened"):
+            import_file(src, out, _cfg(), data=data)
+        assert (_level(kept), _fit_value(kept)) == (100.0, 42.125)
+        assert _names(out) == [kept.name]
+
     def test_a_newer_peak_file_is_not_taken_for_an_output(self, tmp_path):
         src = _ibw(tmp_path / "0001.ibw", 100.0)
         original = _peak(tmp_path / "0001.h5", 700.0)
@@ -204,6 +278,40 @@ class TestConversionOfAPeakFile:
         assert ensure_h5(src) == [out]
         assert ensure_h5(src, compress=True) == [out]  # as it is, fit results and all
         assert _fit_value(out) == 42.125
+
+    @pytest.mark.parametrize("times", ["equal", "other_newer"])
+    @pytest.mark.parametrize("fitted", ["plain", "packed"])
+    def test_of_two_forms_the_fitted_one_is_returned(self, tmp_path, fitted, times):
+        src = _peak(tmp_path / "Si2p.h5", 100.0)
+        packed = import_file(src, tmp_path, _cfg(True)).output_path
+        plain = tmp_path / "Si2p_peak.h5"
+        assert ensure_h5(src, compress=True) == [packed]  # neither is fitted
+        chosen, other = (plain, packed) if fitted == "plain" else (packed, plain)
+        with h5py.File(chosen, "r+") as h:
+            values = np.full((N_D, 6, 9), np.nan, np.float32)
+            values[:, 0, :] = 42.125
+            if "fitpara" in h:
+                h["fitpara"][...] = values
+            else:
+                del h["fitpara_compressed"]
+                h["fitpara"] = values
+        os.utime(chosen, (1e9, 1e9))
+        os.utime(other, (1e9, 1e9 if times == "equal" else 1e9 + 10))
+        assert ensure_h5(src, compress=True) == [chosen]
+        assert ensure_h5(src) == [plain]
+
+    def test_of_two_fitted_forms_the_later_one_is_returned(self, tmp_path):
+        src = _peak(tmp_path / "Si2p.h5", 100.0)
+        out = import_file(src, tmp_path, _cfg()).output_path
+        _mark_fitted(out)
+        packed = tmp_path / "Si2p_peak_compressed.h5"
+        compression.compress_h5_file_streaming(out, packed)  # takes the fit along
+        for later, earlier in ((out, packed), (packed, out)):
+            os.utime(earlier, (1e9, 1e9))
+            os.utime(later, (1e9 + 10, 1e9 + 10))
+            assert ensure_h5(src, compress=True) == [later]
+        os.utime(out, (1e9 + 10, 1e9 + 10))
+        assert ensure_h5(src, compress=True) == [packed]
 
     def test_a_changed_input_neither_reuses_nor_replaces(self, tmp_path):
         src = _peak(tmp_path / "Si2p.h5", 100.0)
@@ -356,6 +464,94 @@ class TestFolders:
         assert len(stats["files"]) == 1
         assert _names(tmp_path / "out") == ["Si2p.h5"]
         assert "Skipped 0001.h5" in capsys.readouterr().out
+
+
+def _regions(path, names=("Si 2p", "C 1s", "O 1s")):
+    return write_vamas_iso(path, blocks=[
+        vamas_iso_block(n, n_energy=N_E, variables=(("Counts", "d"),),
+                        ordinates=[str(100.0 * (k + 1) + i) for i in range(N_E)])
+        for k, n in enumerate(names)])
+
+
+class TestARegionWhoseNameIsTaken:
+    def test_it_is_named_with_every_call(self, tmp_path):
+        original = _peak(tmp_path / "Si2p_0001.h5", 700.0)
+        before = original.read_bytes()
+        src = _regions(tmp_path / "0001.vms")
+        for _ in range(3):
+            with pytest.warns(RegionImportWarning, match="region 0 .*PEAK measurement") as rec:
+                out = ensure_h5(src)
+            assert [p.name for p in out] == ["C1s_0001.h5", "O1s_0001.h5"]
+            assert len(rec) == 1
+        assert original.read_bytes() == before
+
+    def test_the_warning_says_how_to_get_it(self, tmp_path):
+        # Two C 1s regions: without the name override the second would
+        # replace the output of the first.
+        original = _peak(tmp_path / "C1s_2_0001.h5", 700.0)
+        src = _regions(tmp_path / "0001.vms", ("C 1s", "C 1s", "O 1s"))
+        with pytest.warns(RegionImportWarning):
+            first, _ = ensure_h5(src)
+        _mark_fitted(first)
+        with pytest.warns(RegionImportWarning) as rec:
+            ensure_h5(src)
+        call = str(rec[0].message).split("ImportConfig(")[1].split("))")[0]
+        original.rename(tmp_path / "elsewhere.h5")
+        config = eval(f"ImportConfig({call})")  # noqa: S307 - the text under test
+        out = import_file(src, tmp_path, config).output_path
+        assert (out.name, _level(out)) == ("C1s_2_0001.h5", 200.0)
+        assert (_level(first), _fit_value(first)) == (100.0, 42.125)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RegionImportWarning)
+            assert len(ensure_h5(src)) == 3
+
+    def test_a_peak_file_with_no_regions_name_is_no_reason_to_warn(self, tmp_path):
+        src = _regions(tmp_path / "0001.vms")
+        _peak(tmp_path / "0001.h5", 700.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RegionImportWarning)
+            assert len(ensure_h5(src)) == 3
+            assert len(ensure_h5(src)) == 3
+
+    def test_an_output_in_use_is_still_returned(self, tmp_path):
+        src = _regions(tmp_path / "0001.vms")
+        out = sorted(ensure_h5(src))
+        with warnings.catch_warnings(), _held_open(out[0], "r+"):
+            warnings.simplefilter("error", RegionImportWarning)
+            assert ensure_h5(src) == out
+
+    def test_an_input_that_cannot_be_read_any_more(self, tmp_path):
+        src = _regions(tmp_path / "0001.vms")
+        _peak(tmp_path / "0001.h5", 700.0)
+        out, stamp = sorted(ensure_h5(src)), src.stat()
+        src.write_bytes(src.read_bytes()[:300])
+        os.utime(src, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert ensure_h5(src) == out
+
+
+class TestAFitOfACompressedFileIsTheOnlyOne:
+    def test_through_the_bridge(self, tmp_path):
+        packed = import_file(_ibw(tmp_path / "Si2p.ibw", 100.5), tmp_path / "out",
+                             _cfg(True)).output_path
+        fit = tmp_path / "fit.h5"
+        DepthProfilerBridge().process_xps_file_streaming(
+            str(packed), np.array([8.0]), np.array([1.0]), output_path=str(fit))
+        with h5py.File(fit, "r") as h:
+            assert [k for k in h if k.startswith("fitpara")] == ["fitpara"]
+            assert "misc" in h
+
+    def test_through_the_streaming_writer(self, tmp_path):
+        packed = import_file(_ibw(tmp_path / "Si2p.ibw", 100.5), tmp_path / "out",
+                             _cfg(True)).output_path
+        fit = tmp_path / "fit.h5"
+        config = StreamingWriterConfig(str(fit), n_spectra=N_D, n_components=1)
+        with StreamingFitparaWriter(config, input_path=str(packed)):
+            pass
+        with h5py.File(fit, "r") as h:
+            assert [k for k in h if k.startswith("fitpara")] == ["fitpara"]
+            assert "misc" in h
 
 
 class TestIntensitiesThatAreNotCounts:

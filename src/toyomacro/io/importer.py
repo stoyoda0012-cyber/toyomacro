@@ -37,6 +37,7 @@ from toyomacro.io.provenance import StoredSeries
 from toyomacro.io.readers.base_reader import (
     BaseReader,
     RawSpectrumData,
+    ReaderWarning,
     create_reader,
     detect_format,
 )
@@ -179,6 +180,7 @@ def _compressed_path(output_path: Path) -> Path:
 
 
 _FINGERPRINT = "source_fingerprint"
+_PEAK_FORMAT = "scienta_peak_h5"
 
 
 def _source_fingerprint(path: Path) -> str:
@@ -218,7 +220,25 @@ def _is_peak_conversion(path: Path) -> bool:
             value = f["provenance"].attrs.get("source_format")
     except (OSError, KeyError, ValueError, TypeError, RuntimeError, AttributeError):
         return False
-    return (value.decode("utf-8") if isinstance(value, bytes) else value) == "scienta_peak_h5"
+    return (value.decode("utf-8") if isinstance(value, bytes) else value) == _PEAK_FORMAT
+
+
+def _not_replaceable(target: Path) -> str | None:
+    """Why no format may write over the existing file ``target``; None if one may.
+
+    An empty file holds nothing to lose: a compression that failed because
+    another program had the earlier copy open leaves one behind.
+    """
+    if not target.exists() or target.stat().st_size == 0:
+        return None
+    state = probe_peak_h5(target)
+    if state:
+        return "is a Scienta Omicron PEAK measurement file"
+    if state is None:
+        return "cannot be opened as HDF5, so what it holds is not known"
+    if _is_peak_conversion(target):
+        return "was converted from a PEAK file and may hold fit results"
+    return None
 
 
 def _check_output_target(target: Path, input_path: Path, peak: bool) -> None:
@@ -226,29 +246,24 @@ def _check_output_target(target: Path, input_path: Path, peak: bool) -> None:
 
     Protected are the input itself, a PEAK measurement file, a file
     converted from one, and an HDF5 file that cannot be opened (it may be
-    a measurement another program holds open). Links are followed. The
+    a measurement another program holds open), unless it is empty. Links
+    are followed. The
     conversion of a PEAK file (``peak``) replaces nothing at all. Other
     formats replace an existing output, as they always did.
     """
     if not os.path.lexists(target):
         return
     if target.resolve() == input_path.resolve() or (
-        target.exists() and target.samefile(input_path)
+        target.exists() and input_path.exists() and target.samefile(input_path)
     ):
         raise ValueError(
             f"output {target.name!r} would overwrite the input file; "
             "choose another output directory"
         )
-    state = probe_peak_h5(target) if target.exists() else False
-    if state:
-        what = "is a Scienta Omicron PEAK measurement file"
-    elif state is None:
-        what = "cannot be opened as HDF5, so what it holds is not known"
-    elif _is_peak_conversion(target):
-        what = "was converted from a PEAK file and may hold fit results"
-    elif peak:
+    what = _not_replaceable(target)
+    if what is None and peak:
         what = "is not replaced by the conversion of a PEAK file"
-    else:
+    if what is None:
         return
     raise ValueError(
         f"output {target.name!r} already exists and {what}; "
@@ -429,10 +444,12 @@ def import_file(
         ValueError: Before anything is written, if an output path (the
             HDF5 file, or its ``_compressed`` copy with
             ``config.compress``) is the input, a PEAK measurement file, a
-            file converted from one, or an HDF5 file that cannot be
-            opened. The conversion of a PEAK file replaces no existing
+            file converted from one, or an HDF5 file that is not empty
+            and cannot be opened. The conversion of a PEAK file replaces no existing
             file at all; other formats replace an earlier output. Also
-            if a PEAK input changed while it was converted.
+            if a PEAK input changed while it was converted, or if
+            ``data`` was read from a PEAK file that is gone or cannot be
+            opened now.
     """
     t0 = time.perf_counter()
 
@@ -458,6 +475,13 @@ def import_file(
     # rebound, never written into, so they are not copied.
     handed_in = data is not None
     raw = data if handed_in else reader.read(config.region_index)
+    if raw.metadata.source_format == _PEAK_FORMAT and not peak:
+        # Without the file, neither its name nor the rules for its output
+        # would apply, and an output of another format could be replaced.
+        raise ValueError(
+            f"the data were read from a PEAK file, but {input_path.name} is "
+            "gone or cannot be opened as one now; close it elsewhere and try again"
+        )
     data = dataclasses.replace(raw, metadata=dataclasses.replace(raw.metadata))
     # The file's own axis, before any conversion: stored series align with it.
     file_energy = np.array(data.energy, dtype=np.float64, copy=True)
@@ -822,6 +846,26 @@ def _find_existing_h5(source_path: Path, output_dir: Path) -> list[Path] | None:
     return sorted(candidates) if candidates else None
 
 
+def _holds_fit(path: Path) -> bool:
+    """Whether a converted file holds fit results: a value that is not 0 or NaN."""
+    import h5py
+
+    from toyomacro.io.compression import decode_fitpara_from_h5
+
+    def any_value(values: np.ndarray) -> bool:
+        return bool(np.any(np.nan_to_num(values) != 0))
+
+    try:
+        with h5py.File(path, "r") as f:
+            if "fitpara" in f:
+                ds, step = f["fitpara"], 100_000
+                if any(any_value(ds[i:i + step]) for i in range(0, ds.shape[0], step)):
+                    return True
+            return "fitpara_compressed" in f and any_value(decode_fitpara_from_h5(f))
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError, ImportError):
+        return False
+
+
 def _ensure_peak_h5(
     filepath: Path, element: str, compress: bool, out_dir: Path
 ) -> list[Path]:
@@ -829,7 +873,9 @@ def _ensure_peak_h5(
 
     An existing file is returned only if it has the name this conversion
     would get and records the content of this very input. Anything else at
-    that name makes :func:`import_file` raise.
+    that name makes :func:`import_file` raise. With ``compress`` and both
+    the plain file and its compressed copy there, the one that holds fit
+    results is returned; if both do, the one written last.
     """
     reader = create_reader(filepath, "peak")
     plain = _output_path(element, filepath, out_dir, reader.read().metadata.region, True)
@@ -837,11 +883,111 @@ def _ensure_peak_h5(
     candidates = [p for p in ([packed, plain] if compress else [plain]) if p.is_file()]
     if candidates:
         fingerprint = _source_fingerprint(filepath)
-        for path in candidates:
-            if _recorded_fingerprint(path) == fingerprint:
-                return [path]
+        candidates = [p for p in candidates if _recorded_fingerprint(p) == fingerprint]
+        if len(candidates) == 2:
+            candidates = [p for p in candidates if _holds_fit(p)] or candidates[:1]
+        if candidates:  # max() keeps the first, the compressed copy, on a tie
+            return [max(candidates, key=lambda p: p.stat().st_mtime_ns)]
     config = ImportConfig(element=element, compress=compress)
     return [import_file(filepath, out_dir, config, reader=reader).output_path]
+
+
+def _region_configs(
+    reader: BaseReader, filepath: Path, compress: bool
+) -> list[ImportConfig]:
+    """How :func:`ensure_h5` imports each region of a multi-region file.
+
+    Each region is a separate .h5 and gets its own element detection — no
+    fallback to a file-level element (which can be wrong for
+    Survey/Overview). Names are made unique by the *output file* they
+    produce, not by the region name: distinct names can normalise to the
+    same file ("C 1s/3" and "C 1s/6" both give C1s_...), and one would
+    silently overwrite the other.
+    """
+    configs: list[ImportConfig] = []
+    used: set[str] = set()
+    for i in range(reader.n_regions):
+        rname = reader.region_names[i]
+        base = _safe_name(rname)
+
+        # Per-region element: detect from region name
+        region_element = detect_element(rname)
+        if region_element is None:
+            # Survey / Overview / Wide / unknown → keep region name
+            region_element = base
+
+        region_suffix, k = base, 1
+        while _generate_output_filename(region_element, filepath, region_suffix) in used:
+            k += 1
+            region_suffix = f"{base}_{k}"
+        used.add(_generate_output_filename(region_element, filepath, region_suffix))
+
+        configs.append(ImportConfig(
+            element=region_element,
+            compress=compress,
+            region_index=i,
+            region_name_override=region_suffix,
+        ))
+    return configs
+
+
+def _region_targets(filepath: Path, out_dir: Path, config: ImportConfig) -> list[Path]:
+    """The files the import of one region writes."""
+    plain = _output_path(config.element, filepath, out_dir, config.region_name_override, False)
+    return [plain, _compressed_path(plain)] if config.compress else [plain]
+
+
+def _how_to_import(config: ImportConfig) -> str:
+    """The end of a warning about a region whose output name is taken."""
+    return (
+        ". Move that file away, then import this region alone, since the others are "
+        "reused as they are: import_file(path, output_dir, ImportConfig("
+        f"element={config.element!r}, region_index={config.region_index}, "
+        f"region_name_override={config.region_name_override!r}, "
+        f"compress={config.compress}))"
+    )
+
+
+def _regions_still_missing(
+    filepath: Path, out_dir: Path, existing: list[Path], compress: bool
+) -> list[str]:
+    """Warnings for regions whose output name a file holds that is not replaced.
+
+    The converted files are reused as a whole, so such a region would be
+    missing without a word from the second call on. The input is read only
+    if a file that may not be replaced has a name ending like an output of
+    it; an input that cannot be read then gives no warnings.
+    """
+    stem = filepath.stem
+    ends = (stem, f"{stem}_compressed") if compress else (stem,)
+    if not any(
+        path not in existing
+        and any(path.stem == end or path.stem.endswith(f"_{end}") for end in ends)
+        and _not_replaceable(path)
+        for path in out_dir.glob("*.h5")
+    ):
+        return []
+    messages: list[str] = []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ReaderWarning)
+            reader = create_reader(filepath)
+            configs = _region_configs(reader, filepath, compress) if reader.n_regions > 1 else []
+        for config in configs:
+            targets = _region_targets(filepath, out_dir, config)
+            if targets[0] in existing:
+                continue
+            for target in targets:
+                if why := _not_replaceable(target):
+                    name = _safe_name(reader.region_names[config.region_index])
+                    messages.append(
+                        f"{filepath.name}: region {config.region_index} ({name!r}) is missing: "
+                        f"{target.name!r} {why}{_how_to_import(config)}"
+                    )
+                    break
+    except Exception:
+        return []  # the converted files are still good without the input
+    return messages
 
 
 def ensure_h5(
@@ -861,9 +1007,12 @@ def ensure_h5(
     - Previously converted files are reused (mtime-based check).
       The conversion of a PEAK file is reused by content instead: if it
       records the size and SHA-256 of this input. With ``compress``, one
-      that was made without compression is returned as it is
+      that was made without compression is returned as it is, and where
+      both forms exist the one that holds fit results is
     - Multi-region files produce one .h5 per region; a region that fails
-      to import is left out with a :class:`RegionImportWarning`
+      to import is left out with a :class:`RegionImportWarning`. If its
+      output name is held by a file that may not be replaced, the warning
+      comes with every call and says how to import that region alone
 
     Args:
         filepath: Path to any supported XPS data file
@@ -905,6 +1054,8 @@ def ensure_h5(
     # Check for existing converted .h5 files
     existing = _find_existing_h5(filepath, out_dir)
     if existing is not None:
+        for message in _regions_still_missing(filepath, out_dir, existing, compress):
+            warnings.warn(message, RegionImportWarning, stacklevel=2)
         return existing
 
     # Import: check number of regions
@@ -922,44 +1073,16 @@ def ensure_h5(
         result = import_file(filepath, out_dir, config, reader=reader)
         results.append(result.output_path)
     else:
-        # Multi-region: import each region as a separate .h5
-        # Each region gets its own element detection — no fallback to
-        # a file-level element (which can be wrong for Survey/Overview).
-        # Names are made unique by the *output file* they produce, not by
-        # the region name: distinct names can normalise to the same file
-        # ("C 1s/3" and "C 1s/6" both give C1s_...), and one would
-        # silently overwrite the other.
-        used: set[str] = set()
-        for i in range(n_regions):
-            rname = reader.region_names[i]
-            base = _safe_name(rname)
-
-            # Per-region element: detect from region name
-            region_element = detect_element(rname)
-            if region_element is None:
-                # Survey / Overview / Wide / unknown → keep region name
-                region_element = base
-
-            region_suffix, k = base, 1
-            while _generate_output_filename(region_element, filepath, region_suffix) in used:
-                k += 1
-                region_suffix = f"{base}_{k}"
-            used.add(_generate_output_filename(region_element, filepath, region_suffix))
-
-            config = ImportConfig(
-                element=region_element,
-                compress=compress,
-                region_index=i,
-                region_name_override=region_suffix,
-            )
+        for config in _region_configs(reader, filepath, compress):
+            i = config.region_index
             try:
                 result = import_file(filepath, out_dir, config, reader=reader)
                 results.append(result.output_path)
             except Exception as e:
-                warnings.warn(
-                    f"{filepath.name}: region {i} ({base!r}) was not imported: {e}",
-                    RegionImportWarning,
-                    stacklevel=2,
-                )
+                message = (f"{filepath.name}: region {i} ({_safe_name(reader.region_names[i])!r}) "
+                           f"was not imported: {e}")
+                if any(_not_replaceable(t) for t in _region_targets(filepath, out_dir, config)):
+                    message += _how_to_import(config)
+                warnings.warn(message, RegionImportWarning, stacklevel=2)
 
     return results

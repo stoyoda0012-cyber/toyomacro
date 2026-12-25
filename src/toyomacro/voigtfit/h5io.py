@@ -1653,8 +1653,8 @@ class StreamingFitparaWriter:
 
         with h5py.File(self.input_path, 'r') as f_in:
             for name, obj in f_in.items():
-                if name == 'fitpara':
-                    continue  # Skip fitpara
+                if name in ('fitpara', 'fitpara_compressed'):
+                    continue  # the input's own fit, in either form
                 if isinstance(obj, h5py.Dataset):
                     # Copy dataset
                     f_in.copy(obj, self._h5_out, name)
