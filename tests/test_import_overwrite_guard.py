@@ -170,6 +170,18 @@ class TestOtherFormatsKeepTheirRules:
         _ibw(src, 900.0)
         assert _level(import_file(src, out, _cfg(True)).output_path) == 900.0
 
+    @pytest.mark.parametrize(
+        "name", ["Si2p.h5", "Si2p_compressed.h5"], ids=["plain", "compressed"])
+    def test_a_folder_at_an_output_name_stops_the_import_first(self, tmp_path, name):
+        src, out = _ibw(tmp_path / "Si2p.ibw", 100.0), tmp_path / "out"
+        (out / name).mkdir(parents=True)
+        if name != "Si2p.h5":
+            _mark_fitted(import_file(src, out, _cfg()).output_path)
+        with pytest.raises(ValueError, match="cannot be opened as HDF5"):
+            import_file(src, out, _cfg(True))
+        if name != "Si2p.h5":
+            assert _fit_value(out / "Si2p.h5") == 42.125
+
     @pytest.mark.parametrize("given", ["data", "reader"])
     def test_an_input_that_is_gone_after_it_was_read(self, tmp_path, given):
         src, out = _ibw(tmp_path / "Si2p.ibw", 100.0), tmp_path / "out"
@@ -432,6 +444,35 @@ class TestConversionOfAPeakFile:
             assert "mine" in h
 
 
+    @pytest.mark.parametrize("fails", [False, True])
+    @pytest.mark.parametrize("compress", [False, True])
+    def test_its_name_is_taken_from_the_start(self, tmp_path, monkeypatch, compress, fails):
+        import toyomacro.io.importer as importer
+
+        src = _peak(tmp_path / "Si2p.h5", 700.0)
+        stem = "Si2p_peak_compressed" if compress else "Si2p_peak"
+        other = _ibw(tmp_path / f"{stem}.ibw", 100.0)
+        writer, refused = importer.HDF5Writer, []
+
+        def meanwhile(*args, **kwargs):
+            monkeypatch.setattr(importer, "HDF5Writer", writer)
+            with pytest.raises(ValueError, match="cannot be opened as HDF5"):
+                import_file(other, tmp_path, _cfg())
+            refused.append(True)
+            if fails:
+                raise OSError("disk full")
+            return writer(*args, **kwargs)
+
+        monkeypatch.setattr(importer, "HDF5Writer", meanwhile)
+        if fails:
+            with pytest.raises(OSError, match="disk full"):
+                import_file(src, tmp_path, _cfg(compress))
+            assert _names(tmp_path) == sorted([src.name, other.name])
+        else:
+            assert _level(import_file(src, tmp_path, _cfg(compress)).output_path) == 700.0
+        assert refused
+
+
 class TestFolders:
     def test_exports_of_one_measurement_beside_its_peak_file(self, tmp_path, capsys):
         src, out = tmp_path / "in", tmp_path / "out"
@@ -529,6 +570,41 @@ class TestARegionWhoseNameIsTaken:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             assert ensure_h5(src) == out
+
+
+class TestARegionWhoseNameMakesNoFileName:
+    """As "S: survey" on Windows, where the colon is that of a drive."""
+
+    @pytest.fixture(autouse=True)
+    def refuse(self, monkeypatch):
+        import toyomacro.io.importer as importer
+
+        path = importer._output_path
+
+        def output_path(element, input_path, output_dir, region, peak):
+            if region.startswith("S"):
+                raise ValueError("leaves the output directory")
+            return path(element, input_path, output_dir, region, peak)
+
+        monkeypatch.setattr(importer, "_output_path", output_path)
+
+    def test_the_other_regions_are_imported(self, tmp_path):
+        src = _regions(tmp_path / "0001.vms", ("O 1s", "S: survey", "C 1s"))
+        with pytest.warns(RegionImportWarning, match="leaves the output directory") as rec:
+            out = ensure_h5(src)
+        assert len(rec) == 1
+        assert _names(tmp_path) == ["0001.vms", "C1s_0001.h5", "O1s_0001.h5"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RegionImportWarning)
+            assert sorted(ensure_h5(src)) == sorted(out)
+
+    def test_another_region_whose_name_is_taken_is_still_named(self, tmp_path):
+        _peak(tmp_path / "C1s_0001.h5", 700.0)
+        src = _regions(tmp_path / "0001.vms", ("O 1s", "S: survey", "C 1s"))
+        with pytest.warns(RegionImportWarning):
+            ensure_h5(src)
+        with pytest.warns(RegionImportWarning, match="region 2 .*PEAK measurement"):
+            ensure_h5(src)
 
 
 class TestAFitOfACompressedFileIsTheOnlyOne:

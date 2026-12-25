@@ -227,9 +227,10 @@ def _not_replaceable(target: Path) -> str | None:
     """Why no format may write over the existing file ``target``; None if one may.
 
     An empty file holds nothing to lose: a compression that failed because
-    another program had the earlier copy open leaves one behind.
+    another program had the earlier copy open leaves one behind. (A folder
+    has the size 0 too on Windows, and is not a file to replace.)
     """
-    if not target.exists() or target.stat().st_size == 0:
+    if not target.exists() or (target.is_file() and target.stat().st_size == 0):
         return None
     state = probe_peak_h5(target)
     if state:
@@ -564,11 +565,14 @@ def import_file(
         if peak:
             for target in targets:
                 try:
-                    target.touch(exist_ok=False)
+                    with open(target, "xb") as f:
+                        taken.append(target)
+                        # Not left empty: an import of another format may
+                        # write over an empty file.
+                        f.write(b"being converted from a PEAK file")
                 except FileExistsError:
                     _check_output_target(target, input_path, peak)
                     raise
-                taken.append(target)
 
         # Use chunked HDF5 for fast creation (no pre-allocation of zeros)
         opts = HDF5CreateOptions(contiguous=False)
@@ -875,7 +879,9 @@ def _ensure_peak_h5(
     would get and records the content of this very input. Anything else at
     that name makes :func:`import_file` raise. With ``compress`` and both
     the plain file and its compressed copy there, the one that holds fit
-    results is returned; if both do, the one written last.
+    results is returned; if both do, the one with the later modification
+    time, which opening a file for writing can change too. A fit that was
+    interrupted counts as one.
     """
     reader = create_reader(filepath, "peak")
     plain = _output_path(element, filepath, out_dir, reader.read().metadata.region, True)
@@ -932,8 +938,11 @@ def _region_configs(
 
 
 def _region_targets(filepath: Path, out_dir: Path, config: ImportConfig) -> list[Path]:
-    """The files the import of one region writes."""
-    plain = _output_path(config.element, filepath, out_dir, config.region_name_override, False)
+    """The files the import of one region writes; none if its name makes no file name."""
+    try:
+        plain = _output_path(config.element, filepath, out_dir, config.region_name_override, False)
+    except ValueError:
+        return []
     return [plain, _compressed_path(plain)] if config.compress else [plain]
 
 
@@ -975,7 +984,7 @@ def _regions_still_missing(
             configs = _region_configs(reader, filepath, compress) if reader.n_regions > 1 else []
         for config in configs:
             targets = _region_targets(filepath, out_dir, config)
-            if targets[0] in existing:
+            if targets and targets[0] in existing:
                 continue
             for target in targets:
                 if why := _not_replaceable(target):
@@ -1012,7 +1021,9 @@ def ensure_h5(
     - Multi-region files produce one .h5 per region; a region that fails
       to import is left out with a :class:`RegionImportWarning`. If its
       output name is held by a file that may not be replaced, the warning
-      comes with every call and says how to import that region alone
+      says how to import that region alone and comes with every call that
+      would write to that name, unless the file cannot be opened and is
+      newer than the input: it is then taken for the converted region
 
     Args:
         filepath: Path to any supported XPS data file

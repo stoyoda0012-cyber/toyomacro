@@ -82,7 +82,7 @@ archived on Zenodo for a citable DOI.
     handed in (`data=`) or an axis converted with `energy_scale`. With
     `compress=True`, a conversion made without compression is returned
     as it is; if both forms exist, the one that holds fit results is
-    returned, or the one written last if both do.
+    returned, or the one with the later modification time if both do.
   - Data read from a PEAK file and handed to `import_file` (`data=`) are
     refused with `ValueError` if the file is gone or cannot be opened
     at that time.
@@ -160,8 +160,9 @@ archived on Zenodo for a citable DOI.
   Whole-number spectra are stored as before. Files already compressed
   cannot be restored; the uncompressed file beside them still holds the
   values.
-- **A streaming fit of a compressed file no longer keeps the fit of its
-  input beside its own.** The output was given a copy of the input's
+- **A streaming fit of a compressed file into a new file no longer keeps
+  the fit of its input beside its own** (`write_mode` `"new_file"` and
+  `"temp_then_move"`). The output was given a copy of the input's
   `fitpara_compressed` next to the new `fitpara`, so a reader of the
   compressed form found the old values.
 
