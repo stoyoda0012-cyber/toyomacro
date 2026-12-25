@@ -8,7 +8,7 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-25
+## [0.8.0] - 2026-12-26
 
 ### Added
 
