@@ -346,7 +346,10 @@ def fit_spectrum_file(
     """Fit an XPS spectrum file with AutoFitter and return the decomposition.
 
     Supported formats: VAMAS (.vms), Igor Pro (.pxt), NPL (.npl),
-    SES text (.txt). Angle-resolved data is summed over angles.
+    SES text (.txt), Scienta Omicron PEAK HDF5 (.h5). Angle-resolved
+    data is summed over angles. A PEAK file's intensity is in arbitrary
+    units, not counts. PEAK's .ibw export of the same measurement labels
+    its energy axis kinetic even when it is binding energy: give the .h5.
 
     Args:
         path: Path to the spectrum file. A relative path resolves

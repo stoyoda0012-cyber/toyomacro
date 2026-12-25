@@ -32,11 +32,16 @@ The authoritative statements are the README's "Scope" and
 ## 2. Before an analysis, check
 
 - **The energy axis**: kinetic or binding, the photon energy, and
-  whether charging shifts it.
+  whether charging shifts it. A Scienta Omicron PEAK measurement: read
+  the `.h5`. PEAK's `.ibw` export of the same measurement is labelled
+  kinetic energy even when it is binding energy.
 - **What the intensity is** (`SpectrumMetadata.intensity_semantics`):
   raw counts, a count rate, a corrected intensity, or unknown. Do not
   treat it as raw counts because the numbers are integers or because a
-  column is called "Counts".
+  column is called "Counts". A PEAK `.h5` states arbitrary units, so
+  the composition uncertainty and the identifiability numbers are
+  withheld for it. Importing one writes a new file named `..._peak.h5`
+  and never replaces a file.
 - **The acquisition**: dwell or collection time, number of scans or
   sweeps, pass energy, and where each came from
   (`SpectrumMetadata.field_origins`: read from the file, declared by a
@@ -216,7 +221,8 @@ difference of two tabulated binding energies, each printed to 0.1 eV:
 use it to say where a doublet partner is expected, as approximate, and
 do not hold a fit at it. `spin_orbit_split_eV` is `null` when the entry's
 state is `to_verify` or `not_covered`; the `spin_orbit` object then
-says why. Report the state
+says why (for a label the reference cannot read, such as `2p3`,
+`spin_orbit` is itself `null`). Report the state
 with the value. The tool answers only levels it has a binding energy
 for; `BindingEnergy.get_spin_orbit` reaches the others.
 

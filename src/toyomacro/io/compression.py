@@ -904,6 +904,16 @@ def convert_folder(
 
         print(f"[{i}/{len(h5_files)}] {h5_file.name} ({input_mb:.0f} MB)")
 
+        if output_path.exists() and is_peak_h5(output_path):
+            # the output folder holds a measurement file of the same name
+            message = (
+                f"{output_path} is a PEAK measurement file and is not "
+                f"written over; choose another output folder"
+            )
+            print(f"  REFUSED: {message}\n")
+            results.append({"error": message, "input": str(h5_file)})
+            continue
+
         try:
             stats = compress_h5_file_streaming(
                 h5_file, output_path, compression, chunk_size, verbose

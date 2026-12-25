@@ -506,6 +506,23 @@ class TestFolders:
         assert _names(tmp_path / "out") == ["Si2p.h5"]
         assert "Skipped 0001.h5" in capsys.readouterr().out
 
+    def test_convert_does_not_write_over_a_peak_file_in_the_output_folder(
+        self, tmp_path, capsys
+    ):
+        """`convert A -o B` with a measurement file of the same name in B."""
+        src, raw = tmp_path / "conv", tmp_path / "raw"
+        src.mkdir()
+        raw.mkdir()
+        import_file(_ibw(tmp_path / "Si2p.ibw", 200.0), src, _cfg())
+        measurement = _peak(raw / "Si2p.h5", 100.0)
+        before = (raw / "Si2p.h5").read_bytes()
+        stats = convert_folder(src, raw, verbose=False)
+        assert (raw / "Si2p.h5").read_bytes() == before
+        assert is_peak_h5(raw / "Si2p.h5")
+        assert "not written over" in stats["files"][0]["error"]
+        assert "REFUSED" in capsys.readouterr().out
+        del measurement
+
 
 def _regions(path, names=("Si 2p", "C 1s", "O 1s")):
     return write_vamas_iso(path, blocks=[
