@@ -7,7 +7,7 @@
 > changed and why in your analysis notes. Nothing in it widens what the
 > software supports or makes a result scientifically valid.
 >
-> **Written for: toyomacro v0.7.0.** Read the copy that came with the
+> **Written for: toyomacro v0.8.0.** Read the copy that came with the
 > version you have installed (`python -m toyomacro.guides`), not the
 > repository's main branch, which may describe a newer version.
 
@@ -32,11 +32,16 @@ The authoritative statements are the README's "Scope" and
 ## 2. Before an analysis, check
 
 - **The energy axis**: kinetic or binding, the photon energy, and
-  whether charging shifts it.
+  whether charging shifts it. A Scienta Omicron PEAK measurement: read
+  the `.h5`. PEAK's `.ibw` export of the same measurement is labelled
+  kinetic energy even when it is binding energy.
 - **What the intensity is** (`SpectrumMetadata.intensity_semantics`):
   raw counts, a count rate, a corrected intensity, or unknown. Do not
   treat it as raw counts because the numbers are integers or because a
-  column is called "Counts".
+  column is called "Counts". For a PEAK `.h5` that states arbitrary
+  units (`au`), the composition uncertainty and the identifiability
+  numbers are withheld. Importing one writes a new file named
+  `..._peak.h5` and never replaces a file.
 - **The acquisition**: dwell or collection time, number of scans or
   sweeps, pass energy, and where each came from
   (`SpectrumMetadata.field_origins`: read from the file, declared by a
@@ -144,7 +149,7 @@ sensitivity factor: elastic scattering, the angular distribution,
 polarization and geometry are not in it, and the statistical
 uncertainty does not cover them — they are in `not_evaluated`.
 
-So, to "what is the error bar?", a v0.7.0 answer reads like: "the
+So, to "what is the error bar?", a v0.8.0 answer reads like: "the
 statistical standard uncertainty is X, computed under the declaration
 I fixed beforehand and the named assumptions; the result moves by Y
 when the cross-section table is changed, by Z with the background, and
@@ -216,7 +221,8 @@ difference of two tabulated binding energies, each printed to 0.1 eV:
 use it to say where a doublet partner is expected, as approximate, and
 do not hold a fit at it. `spin_orbit_split_eV` is `null` when the entry's
 state is `to_verify` or `not_covered`; the `spin_orbit` object then
-says why. Report the state
+says why (for a label the reference cannot read, such as `2p3`,
+`spin_orbit` is itself `null`). Report the state
 with the value. The tool answers only levels it has a binding energy
 for; `BindingEnergy.get_spin_orbit` reaches the others.
 
@@ -224,11 +230,11 @@ for; `BindingEnergy.get_spin_orbit` reaches the others.
 
 For the version this guide was written for:
 
-- API and stability tiers: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/API.md>
-- Data sources and their licences: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/DATA_SOURCES.md>
-- The composition uncertainty validation: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/design/composition-uncertainty.md>
-- The identifiability diagnostics (modes, the estimate, the profile): <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/design/voigt-width-identifiability.md>
-- Examples: <https://github.com/stoyoda0012-cyber/toyomacro/tree/v0.7.0/examples>
+- API and stability tiers: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/API.md>
+- Data sources and their licences: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/DATA_SOURCES.md>
+- The composition uncertainty validation: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/design/composition-uncertainty.md>
+- The identifiability diagnostics (modes, the estimate, the profile): <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/design/voigt-width-identifiability.md>
+- Examples: <https://github.com/stoyoda0012-cyber/toyomacro/tree/v0.8.0/examples>
 
 The repository's `AGENTS.md` and `CONTRIBUTING.md` (branches, audits,
 commit practice) apply when you change the package itself or its public

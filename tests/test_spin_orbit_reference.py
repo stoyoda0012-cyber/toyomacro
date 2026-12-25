@@ -456,6 +456,14 @@ class TestIntensityRatio:
         both = CrossSection.get_spin_orbit_intensity_ratio("Au", "4f", 50.0, table="scofield")
         assert both.status == both.j_minus.status
 
+    def test_a_component_that_is_a_known_zero_gives_no_ratio(self):
+        """Se 2p at 1456.0 eV on Scofield: above 2p3/2, below 2p1/2. The j-
+        component is a known zero, which is not a ratio of zero."""
+        r = CrossSection.get_spin_orbit_intensity_ratio("Se", "2p", 1456.0, table="scofield")
+        assert r.j_plus.value is not None and r.j_plus.value > 0
+        assert (r.j_minus.value, r.j_minus.status) == (0.0, "below_threshold")
+        assert (r.ratio, r.status) == (None, "below_threshold")
+
     @pytest.mark.parametrize("energy", ["1486.6", None, True])
     def test_a_photon_energy_that_is_not_a_number_raises(self, energy):
         with pytest.raises(ValueError):

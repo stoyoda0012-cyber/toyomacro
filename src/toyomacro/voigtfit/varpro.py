@@ -392,8 +392,15 @@ class VarProFitter:
             for i in range(flat.shape[0])
         ]
 
+        n_components = len(np.atleast_1d(initial_centers))
+        n_background = 0 if B is None else B.shape[1]
+        width = {"background": n_background}
+
         def stack(key: str) -> np.ndarray:
-            arr = np.stack([r[key] for r in results_list])
+            if results_list:
+                arr = np.stack([r[key] for r in results_list])
+            else:  # an empty batch: empty results, as before these options
+                arr = np.zeros((0, width.get(key, n_components)))
             arr = arr.reshape(batch_shape + arr.shape[1:])
             return np.moveaxis(arr, -1, axis)
 

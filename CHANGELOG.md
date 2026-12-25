@@ -8,6 +8,8 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
 ### Added
 
 - **Reader for Scienta Omicron PEAK HDF5 spectrum files
@@ -114,6 +116,8 @@ archived on Zenodo for a citable DOI.
     `fit_single`, and each entry equals the corresponding single fit;
     nothing is shared across the batch. An out-of-range `energy_axis`
     raises `ValueError`.
+  - Collinearity of a background column with a Voigt column is not
+    diagnosed.
   - `VarProFitter` stays a per-spectrum reference fitter, not part of
     the high-throughput path.
 
@@ -166,8 +170,9 @@ archived on Zenodo for a citable DOI.
   `None` on Yeh–Lindau, which has no j-resolved lines. A theoretical
   cross-section ratio does not guarantee the measured peak-area ratio;
   the difference is often inconspicuous in a wide scan and can become
-  visible in a narrow scan. Instrument, emission angle and polarization
-  are outside it.
+  visible in a narrow scan. Instrument, emission angle, polarization
+  and the occupancy of an open subshell (Trzhaskovskaya values are for
+  completely filled subshells) are outside it.
 
 ### Changed
 
@@ -193,6 +198,16 @@ archived on Zenodo for a citable DOI.
   says how to import that region alone. Otherwise the formats read
   before keep their rules: a new import replaces the earlier output, and
   `ensure_h5` reuses by name and modification time.
+- **`toyomacro convert` does not write over a PEAK measurement file in
+  its output folder.** `convert A -o B` used to replace a file of the
+  same name in `B` whatever it was. A PEAK file there, and a file that
+  cannot be opened as HDF5 (in use, damaged, or not HDF5), is now
+  refused and reported; the other files are converted, and a closing
+  line counts what was not. `--dry-run` lists the refusals. The exit
+  status is still 0.
+- **MCP `fit_spectrum_file` reads a PEAK `.h5`**, as every caller of
+  `create_reader` now does. Where the file states `au`, the intensity
+  is in arbitrary units, not counts.
 - **`toyomacro convert` leaves PEAK measurement files out** and says so,
   instead of rewriting them and counting them as converted.
 - The importer takes the detector role from the dimension beside
@@ -229,9 +244,14 @@ archived on Zenodo for a citable DOI.
   compresses by default. Such spectra now stay in `specdata` as float32,
   as spectra outside the range already did
   (`compress_h5_file_streaming` and `voigtfit.h5io.compress_h5_file`).
-  Whole-number spectra are stored as before. Files already compressed
-  cannot be restored; the uncompressed file beside them still holds the
-  values.
+  Whole-number spectra are stored as before. Spectra holding NaN, which
+  used to stop `compress_h5_file_streaming` with an error, stay float32
+  too; its result's `reason` is `"not_integer"`. Files already compressed cannot
+  be restored; the uncompressed file beside them still holds the values.
+- **`docs/API.md`, `docs/DATA_SOURCES.md` and three docstrings said the
+  2019 Trzhaskovskaya table covers hν = 2–18 keV.** It has a grid per
+  element, eleven photon energies each, from 2–12 keV for the lowest to
+  9–30 keV for the highest, as the paper prints them. No value changed.
 - **A streaming fit of a compressed file into a new file no longer keeps
   the fit of its input beside its own** (`write_mode` `"new_file"` and
   `"temp_then_move"`). The output was given a copy of the input's
@@ -240,6 +260,22 @@ archived on Zenodo for a citable DOI.
 
 ### Known issues
 
+- **PEAK's `.ibw` export labels its energy axis kinetic** even when it
+  is binding energy: the wave note PEAK writes is not parsed, so such a
+  file is read for its array and axes only. Import the `.h5` of the
+  same measurement instead. A PEAK file that states `au` has an
+  intensity in arbitrary units, so the composition uncertainty and the
+  identifiability numbers are withheld for it. The reader was written against files of root
+  `version` 5, and an Angular-mode file has not been examined.
+- **An in-place streaming fit of a compressed file still leaves the old
+  `fitpara_compressed` beside the new `fitpara`** (`write_mode`
+  `"inplace"`), and the two readers of a result disagree on which to
+  take. The fix above covers `"new_file"` and `"temp_then_move"` only.
+- **What is protected from being written over is a PEAK measurement
+  file and a file that cannot be opened as HDF5.** `toyomacro convert`
+  and the importer still replace any other HDF5 file at an output name,
+  and an import of another format that fails while writing has already
+  emptied its earlier output.
 - **`binding_energy.json` stores one value for both members of 125 of
   its 472 doublets**, so `BindingEnergy.get_spin_orbit_split` returns
   0.0 for them. For Np–Fm 4p the 2018 and 2019 Trzhaskovskaya papers
@@ -247,6 +283,40 @@ archived on Zenodo for a citable DOI.
   change; `get_spin_orbit` reads those levels from the papers' tables.
 - **The in-code splitting `"Ti3d"` (6.1 eV)** is held for a level of
   which the 2018 paper prints one member only. Unchanged here.
+- **The spin-orbit reference rests on a compilation that was not
+  read.** Whether an entry is measured, and whether it is a free-atom
+  or a solid-state energy, is not established; no entry is `adopted`,
+  and no value was compared with an independent measurement. Of the 259
+  `provisional` entries, 33 are supported by, or partly by, the
+  fitters' in-code values, which have no recorded source.
+- **Unchanged from v0.7.0:**
+  - The identifiability diagnostics: the modes, the estimate and the
+    profile are checked in few configurations, and the modes'
+    directions depend on the reference scales, which are a convention;
+    the profile's Δ is the lowest deviance found from the registered
+    starts, not a certified minimum, points are reported "not obtained"
+    where the Fisher matrix in the free coordinates is singular to
+    rounding, and the branch a profile follows can differ between
+    platforms (CI asserts only that each grid point produced an entry);
+    `identifiability_from_exact_k` cannot tell a wrong energy axis; a
+    mode can lose digits near a singular design; the Shirley step's
+    dependence on the peak parameters is not differentiated, no
+    boundary correction is applied near a bound, and the
+    Doniach–Šunjić asymmetry is not covered.
+  - The composition uncertainty's calibration was shown on registered
+    synthetic conditions only. At r = 0.08 with a Shirley background
+    two of four registered configurations did not pass, and the
+    Shirley iteration's convergence was not evaluated.
+  - `fit_fermi_edge`'s errors assume independent channels.
+  - The VAMAS reader's legacy fixed-line layout is unverified.
+  - Cross-section tables: Trzhaskovskaya's values are for completely
+    filled subshells, so `lookup()` overstates a component of an open
+    subshell by (2j+1)/N_j. Lines `BindingEnergy` lacks still get no
+    threshold (147 Yeh–Lindau, 286 Scofield and 190 Trzhaskovskaya
+    lines); the table's own printed energy is recorded
+    (`printed_binding_energy_eV`) but not used as one. Yeh–Lindau Cu 3d
+    at 8047.8 eV is withheld as a suspected misprint, so the line has
+    no value above 1486.6 eV; use Scofield there.
 
 ## [0.7.0] - 2026-10-25
 
@@ -2895,7 +2965,8 @@ still listed under "Unreleased"; they are moved here unedited.
   (PXT/VAMAS/NPL/two-column text).
 - Runnable examples, MCP server, CI on Linux/macOS × Python 3.11/3.12.
 
-[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.5.0...v0.5.1

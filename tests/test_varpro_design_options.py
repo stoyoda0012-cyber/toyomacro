@@ -350,3 +350,17 @@ def test_three_d_batch_every_energy_axis_matches_single_fit(energy_axis):
                 got = np.moveaxis(res[key], axis, -1)[i, j]
                 np.testing.assert_allclose(got, ref[key], rtol=0, atol=1e-12)
             assert res["chi2"][i, j] == ref["chi2"]
+
+
+def test_an_empty_batch_gives_empty_results():
+    """No spectra is not an error: it was not before these options."""
+    fitter = VarProFitter()
+    out = fitter.fit_batch(np.zeros((ENERGY.size, 0)), ENERGY, CENTERS, SIGMAS, GAMMA)
+    n = len(CENTERS)
+    assert out["centers"].shape == out["sigmas"].shape == out["amplitudes"].shape == (n, 0)
+    assert out["background"].shape == (0, 0)
+    assert out["chi2"].shape == out["success"].shape == (0,)
+    last = fitter.fit_batch(np.zeros((0, 3, ENERGY.size)), ENERGY, CENTERS, SIGMAS, GAMMA,
+                            background_design=BG, energy_axis=-1)
+    assert last["centers"].shape == (0, 3, n)
+    assert last["background"].shape == (0, 3, BG.shape[1])
