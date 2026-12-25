@@ -8,6 +8,8 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
 ### Added
 
 - **Reader for Scienta Omicron PEAK HDF5 spectrum files
@@ -247,6 +249,34 @@ archived on Zenodo for a citable DOI.
   change; `get_spin_orbit` reads those levels from the papers' tables.
 - **The in-code splitting `"Ti3d"` (6.1 eV)** is held for a level of
   which the 2018 paper prints one member only. Unchanged here.
+- **The spin-orbit reference rests on a compilation that was not
+  read.** Whether an entry is measured, and whether it is a free-atom
+  or a solid-state energy, is not established; no entry is `adopted`,
+  and no value was compared with an independent measurement. Of the 259
+  `provisional` entries, 33 are supported by, or partly by, the
+  fitters' in-code values, which have no recorded source.
+- **Unchanged from v0.7.0:**
+  - The identifiability diagnostics: the modes, the estimate and the
+    profile are checked in few configurations; the profile's Δ is the
+    lowest deviance found from the registered starts, not a certified
+    minimum, and the branch it follows can differ between platforms;
+    `identifiability_from_exact_k` cannot tell a wrong energy axis; a
+    mode can lose digits near a singular design; the Shirley step's
+    dependence on the peak parameters is not differentiated, no
+    boundary correction is applied near a bound, and the
+    Doniach–Šunjić asymmetry is not covered.
+  - The composition uncertainty's calibration was shown on registered
+    synthetic conditions only. At r = 0.08 with a Shirley background
+    two of four registered configurations did not pass, and the
+    Shirley iteration's convergence was not evaluated.
+  - `fit_fermi_edge`'s errors assume independent channels.
+  - The VAMAS reader's legacy fixed-line layout is unverified.
+  - Cross-section tables: Trzhaskovskaya's values are for completely
+    filled subshells, so `lookup()` overstates a component of an open
+    subshell by (2j+1)/N_j. Lines `BindingEnergy` lacks still get no
+    threshold (147 Yeh–Lindau, 286 Scofield and 190 Trzhaskovskaya
+    lines). Yeh–Lindau Cu 3d at 8047.8 eV is withheld as a suspected
+    misprint; use Scofield there.
 
 ## [0.7.0] - 2026-10-25
 
@@ -2895,7 +2925,8 @@ still listed under "Unreleased"; they are moved here unedited.
   (PXT/VAMAS/NPL/two-column text).
 - Runnable examples, MCP server, CI on Linux/macOS × Python 3.11/3.12.
 
-[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.5.0...v0.5.1

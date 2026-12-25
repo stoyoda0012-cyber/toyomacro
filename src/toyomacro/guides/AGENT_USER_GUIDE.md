@@ -7,7 +7,7 @@
 > changed and why in your analysis notes. Nothing in it widens what the
 > software supports or makes a result scientifically valid.
 >
-> **Written for: toyomacro v0.7.0.** Read the copy that came with the
+> **Written for: toyomacro v0.8.0.** Read the copy that came with the
 > version you have installed (`python -m toyomacro.guides`), not the
 > repository's main branch, which may describe a newer version.
 
@@ -144,7 +144,7 @@ sensitivity factor: elastic scattering, the angular distribution,
 polarization and geometry are not in it, and the statistical
 uncertainty does not cover them — they are in `not_evaluated`.
 
-So, to "what is the error bar?", a v0.7.0 answer reads like: "the
+So, to "what is the error bar?", a v0.8.0 answer reads like: "the
 statistical standard uncertainty is X, computed under the declaration
 I fixed beforehand and the named assumptions; the result moves by Y
 when the cross-section table is changed, by Z with the background, and
@@ -224,11 +224,11 @@ for; `BindingEnergy.get_spin_orbit` reaches the others.
 
 For the version this guide was written for:
 
-- API and stability tiers: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/API.md>
-- Data sources and their licences: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/DATA_SOURCES.md>
-- The composition uncertainty validation: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/design/composition-uncertainty.md>
-- The identifiability diagnostics (modes, the estimate, the profile): <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.7.0/docs/design/voigt-width-identifiability.md>
-- Examples: <https://github.com/stoyoda0012-cyber/toyomacro/tree/v0.7.0/examples>
+- API and stability tiers: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/API.md>
+- Data sources and their licences: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/DATA_SOURCES.md>
+- The composition uncertainty validation: <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/design/composition-uncertainty.md>
+- The identifiability diagnostics (modes, the estimate, the profile): <https://github.com/stoyoda0012-cyber/toyomacro/blob/v0.8.0/docs/design/voigt-width-identifiability.md>
+- Examples: <https://github.com/stoyoda0012-cyber/toyomacro/tree/v0.8.0/examples>
 
 The repository's `AGENTS.md` and `CONTRIBUTING.md` (branches, audits,
 commit practice) apply when you change the package itself or its public
