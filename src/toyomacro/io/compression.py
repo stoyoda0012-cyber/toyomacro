@@ -884,13 +884,38 @@ def convert_folder(
     print(f"Mode:   {compression}")
     print()
 
+    def refusal(output_path: Path) -> str | None:
+        """Why an existing file at an output name is not written over."""
+        if not output_path.exists() or output_path.stat().st_size == 0:
+            return None
+        if is_peak_h5(output_path):
+            return (f"{output_path} is a PEAK measurement file and is not "
+                    f"written over; choose another output folder")
+        try:
+            with h5py.File(output_path, "r"):
+                return None
+        except OSError:
+            # in use, damaged, or not HDF5 at all: it cannot be told apart
+            # from a measurement file, so it is left as it is
+            return (f"{output_path} already exists and cannot be opened as "
+                    f"HDF5, so it is not written over; choose another "
+                    f"output folder")
+
     if dry_run:
         print("=== DRY RUN ===")
+        refused = []
         for f in h5_files:
             size_mb = f.stat().st_size / 1e6
-            print(f"  {f.name:40s}  {size_mb:8.1f} MB")
+            why = refusal(output_folder / f.name)
+            if why:
+                refused.append(f.name)
+            print(f"  {f.name:40s}  {size_mb:8.1f} MB{'  REFUSED: ' + why if why else ''}")
         print(f"\nWould create: {output_folder}")
-        return {"dry_run": True, "files": [f.name for f in h5_files]}
+        return {
+            "dry_run": True,
+            "files": [f.name for f in h5_files if f.name not in refused],
+            "refused": refused,
+        }
 
     # Create output folder
     output_folder.mkdir(parents=True, exist_ok=True)
@@ -904,12 +929,8 @@ def convert_folder(
 
         print(f"[{i}/{len(h5_files)}] {h5_file.name} ({input_mb:.0f} MB)")
 
-        if output_path.exists() and is_peak_h5(output_path):
-            # the output folder holds a measurement file of the same name
-            message = (
-                f"{output_path} is a PEAK measurement file and is not "
-                f"written over; choose another output folder"
-            )
+        message = refusal(output_path)
+        if message:
             print(f"  REFUSED: {message}\n")
             results.append({"error": message, "input": str(h5_file)})
             continue
@@ -935,6 +956,9 @@ def convert_folder(
     if total_output_mb > 0:
         print(f"Overall ratio: {total_input_mb / total_output_mb:.1f}x")
     print(f"Output: {output_folder}")
+    n_failed = sum(1 for r in results if "error" in r)
+    if n_failed:
+        print(f"Not converted: {n_failed} of {len(results)} (see REFUSED / ERROR above)")
 
     return {
         "files": results,

@@ -347,8 +347,8 @@ def fit_spectrum_file(
 
     Supported formats: VAMAS (.vms), Igor Pro (.pxt), NPL (.npl),
     SES text (.txt), Scienta Omicron PEAK HDF5 (.h5). Angle-resolved
-    data is summed over angles. A PEAK file's intensity is in arbitrary
-    units, not counts. PEAK's .ibw export of the same measurement labels
+    data is summed over angles. A PEAK file that states `au` has an
+    intensity in arbitrary units, not counts. PEAK's .ibw export of the same measurement labels
     its energy axis kinetic even when it is binding energy: give the .h5.
 
     Args:

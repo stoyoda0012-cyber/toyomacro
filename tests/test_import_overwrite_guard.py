@@ -520,8 +520,33 @@ class TestFolders:
         assert (raw / "Si2p.h5").read_bytes() == before
         assert is_peak_h5(raw / "Si2p.h5")
         assert "not written over" in stats["files"][0]["error"]
-        assert "REFUSED" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "REFUSED" in out and "Not converted: 1 of 1" in out
         del measurement
+        dry = convert_folder(src, raw, dry_run=True, verbose=False)
+        assert (dry["files"], dry["refused"]) == ([], ["Si2p.h5"])
+
+    def test_convert_leaves_a_file_it_cannot_open_at_the_output_name(self, tmp_path):
+        """A damaged measurement file is not recognisable as one; like the
+        importer, convert does not write over what it cannot open."""
+        src, raw = tmp_path / "conv", tmp_path / "raw"
+        src.mkdir()
+        raw.mkdir()
+        import_file(_ibw(tmp_path / "Si2p.ibw", 200.0), src, _cfg())
+        whole = _peak(tmp_path / "whole.h5", 100.0).read_bytes()
+        (raw / "Si2p.h5").write_bytes(whole[: len(whole) // 2])
+        before = (raw / "Si2p.h5").read_bytes()
+        stats = convert_folder(src, raw, verbose=False)
+        assert (raw / "Si2p.h5").read_bytes() == before
+        assert "cannot be opened as HDF5" in stats["files"][0]["error"]
+
+    def test_convert_still_replaces_its_own_earlier_output(self, tmp_path):
+        src, out = tmp_path / "conv", tmp_path / "out"
+        src.mkdir()
+        import_file(_ibw(tmp_path / "Si2p.ibw", 200.0), src, _cfg())
+        first = convert_folder(src, out, verbose=False)
+        second = convert_folder(src, out, verbose=False)
+        assert "error" not in first["files"][0] and "error" not in second["files"][0]
 
 
 def _regions(path, names=("Si 2p", "C 1s", "O 1s")):

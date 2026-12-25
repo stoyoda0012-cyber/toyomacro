@@ -200,11 +200,14 @@ archived on Zenodo for a citable DOI.
   `ensure_h5` reuses by name and modification time.
 - **`toyomacro convert` does not write over a PEAK measurement file in
   its output folder.** `convert A -o B` used to replace a file of the
-  same name in `B` whatever it was. A PEAK file there is now refused and
-  reported; the other files are converted.
+  same name in `B` whatever it was. A PEAK file there, and a file that
+  cannot be opened as HDF5 (in use, damaged, or not HDF5), is now
+  refused and reported; the other files are converted, and a closing
+  line counts what was not. `--dry-run` lists the refusals. The exit
+  status is still 0.
 - **MCP `fit_spectrum_file` reads a PEAK `.h5`**, as every caller of
-  `create_reader` now does. Its intensity is in arbitrary units, not
-  counts.
+  `create_reader` now does. Where the file states `au`, the intensity
+  is in arbitrary units, not counts.
 - **`toyomacro convert` leaves PEAK measurement files out** and says so,
   instead of rewriting them and counting them as converted.
 - The importer takes the detector role from the dimension beside
@@ -242,10 +245,10 @@ archived on Zenodo for a citable DOI.
   as spectra outside the range already did
   (`compress_h5_file_streaming` and `voigtfit.h5io.compress_h5_file`).
   Whole-number spectra are stored as before. Spectra holding NaN, which
-  used to stop the compression with an error, stay float32 too; the
-  result's `reason` is `"not_integer"`. Files already compressed cannot
+  used to stop `compress_h5_file_streaming` with an error, stay float32
+  too; its result's `reason` is `"not_integer"`. Files already compressed cannot
   be restored; the uncompressed file beside them still holds the values.
-- **`docs/API.md`, `docs/DATA_SOURCES.md` and two docstrings said the
+- **`docs/API.md`, `docs/DATA_SOURCES.md` and three docstrings said the
   2019 Trzhaskovskaya table covers hν = 2–18 keV.** It has a grid per
   element, eleven photon energies each, from 2–12 keV for the lowest to
   9–30 keV for the highest, as the paper prints them. No value changed.
@@ -260,18 +263,19 @@ archived on Zenodo for a citable DOI.
 - **PEAK's `.ibw` export labels its energy axis kinetic** even when it
   is binding energy: the wave note PEAK writes is not parsed, so such a
   file is read for its array and axes only. Import the `.h5` of the
-  same measurement instead. A PEAK file's intensity is in arbitrary
-  units, so the composition uncertainty and the identifiability numbers
-  are withheld for it. The reader was written against files of root
+  same measurement instead. A PEAK file that states `au` has an
+  intensity in arbitrary units, so the composition uncertainty and the
+  identifiability numbers are withheld for it. The reader was written against files of root
   `version` 5, and an Angular-mode file has not been examined.
 - **An in-place streaming fit of a compressed file still leaves the old
   `fitpara_compressed` beside the new `fitpara`** (`write_mode`
   `"inplace"`), and the two readers of a result disagree on which to
   take. The fix above covers `"new_file"` and `"temp_then_move"` only.
-- **Only a PEAK measurement file is protected from being written
-  over.** `toyomacro convert` and the importer still replace any other
-  file at an output name, and a failed re-import of another format has
-  already emptied its earlier output.
+- **What is protected from being written over is a PEAK measurement
+  file and a file that cannot be opened as HDF5.** `toyomacro convert`
+  and the importer still replace any other HDF5 file at an output name,
+  and an import of another format that fails while writing has already
+  emptied its earlier output.
 - **`binding_energy.json` stores one value for both members of 125 of
   its 472 doublets**, so `BindingEnergy.get_spin_orbit_split` returns
   0.0 for them. For Np–Fm 4p the 2018 and 2019 Trzhaskovskaya papers

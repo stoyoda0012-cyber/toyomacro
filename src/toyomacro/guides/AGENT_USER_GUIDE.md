@@ -38,10 +38,10 @@ The authoritative statements are the README's "Scope" and
 - **What the intensity is** (`SpectrumMetadata.intensity_semantics`):
   raw counts, a count rate, a corrected intensity, or unknown. Do not
   treat it as raw counts because the numbers are integers or because a
-  column is called "Counts". A PEAK `.h5` states arbitrary units, so
-  the composition uncertainty and the identifiability numbers are
-  withheld for it. Importing one writes a new file named `..._peak.h5`
-  and never replaces a file.
+  column is called "Counts". For a PEAK `.h5` that states arbitrary
+  units (`au`), the composition uncertainty and the identifiability
+  numbers are withheld. Importing one writes a new file named
+  `..._peak.h5` and never replaces a file.
 - **The acquisition**: dwell or collection time, number of scans or
   sweeps, pass energy, and where each came from
   (`SpectrumMetadata.field_origins`: read from the file, declared by a
