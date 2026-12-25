@@ -1653,8 +1653,8 @@ class StreamingFitparaWriter:
 
         with h5py.File(self.input_path, 'r') as f_in:
             for name, obj in f_in.items():
-                if name == 'fitpara':
-                    continue  # Skip fitpara
+                if name in ('fitpara', 'fitpara_compressed'):
+                    continue  # the input's own fit, in either form
                 if isinstance(obj, h5py.Dataset):
                     # Copy dataset
                     f_in.copy(obj, self._h5_out, name)
@@ -2086,7 +2086,8 @@ def compress_h5_file(
                 max_val = spectra.max()
                 min_val = spectra.min()
 
-                if max_val <= 65535 and min_val >= 0:
+                in_range = max_val <= 65535 and min_val >= 0
+                if in_range and np.all(spectra == np.floor(spectra)):
                     spectra_uint16 = spectra.astype(np.uint16)
                     # Write uint16 dataset + energy in same file
                     if 'specdata_uint16' in f:
@@ -2110,8 +2111,12 @@ def compress_h5_file(
                         print(f"  specdata: {orig_bytes/1e6:.1f} MB -> {comp_bytes/1e6:.1f} MB ({ratio:.1f}x)")
                 else:
                     if verbose:
-                        print(f"  specdata: skipped (range [{min_val}, {max_val}] outside uint16)")
-                    stats['specdata'] = {'skipped': True, 'reason': 'out_of_range'}
+                        why = "not whole numbers" if in_range else "outside uint16"
+                        print(f"  specdata: skipped (range [{min_val}, {max_val}], {why})")
+                    stats['specdata'] = {
+                        'skipped': True,
+                        'reason': 'not_integer' if in_range else 'out_of_range',
+                    }
 
     # Repack to reclaim dead space from deleted datasets
     if repack and stats['compressed_datasets']:

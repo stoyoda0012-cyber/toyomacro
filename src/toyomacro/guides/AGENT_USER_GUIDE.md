@@ -18,7 +18,7 @@ first as a fact about the second.
 
 ## 1. What toyomacro is for, and what it is not
 
-Good at: reading XPS files (PXT/IBW, VAMAS, NPL, SES text), fitting
+Good at: reading XPS files (PXT/IBW, VAMAS, NPL, SES text, PEAK HDF5), fitting
 Voigt peaks to one spectrum or to millions at once, cross-sections,
 binding energies and TPP-2M IMFPs with their state and source, and a
 homogeneous-equivalent composition that lists what it rests on.

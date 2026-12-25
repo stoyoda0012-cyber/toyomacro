@@ -399,8 +399,8 @@ class StreamingFitparaWriter:
                 self._h5_out.attrs[key] = val
 
             for name, obj in f_in.items():
-                if name == "fitpara":
-                    continue  # Skip fitpara
+                if name in ("fitpara", "fitpara_compressed"):
+                    continue  # the input's own fit, in either form
                 if isinstance(obj, h5py.Dataset):
                     f_in.copy(obj, self._h5_out, name)
                 elif isinstance(obj, h5py.Group):

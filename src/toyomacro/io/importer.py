@@ -1,7 +1,8 @@
 """
 Import orchestrator: raw XPS data -> HDF5 -> compression in one pass.
 
-Reads raw data files (.pxt, .ibw, .txt, .vms, .npl), converts to
+Reads raw data files (.pxt, .ibw, .txt, .vms, .npl, and the .h5 files of
+Scienta Omicron PEAK), converts to
 the Toyomacro HDF5 schema, and optionally compresses with uint16+LZ4.
 
 Usage:
@@ -22,6 +23,7 @@ CLI:
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 import warnings
@@ -35,9 +37,11 @@ from toyomacro.io.provenance import StoredSeries
 from toyomacro.io.readers.base_reader import (
     BaseReader,
     RawSpectrumData,
+    ReaderWarning,
     create_reader,
     detect_format,
 )
+from toyomacro.io.readers.peak_h5_reader import HDF5_EXTENSIONS, is_peak_h5, probe_peak_h5
 from toyomacro.io.writers.hdf5_writer import HDF5CreateOptions, HDF5Writer
 
 
@@ -55,7 +59,7 @@ class ImportConfig:
     """Configuration for data import."""
 
     element: str  # e.g. "Si2p" (used for output filename)
-    format: str = "auto"  # auto|pxt|ses|vamas|npl
+    format: str = "auto"  # auto|pxt|ses|vamas|npl|peak
     max_components: int = 6
     energy_scale: str = "auto"  # auto|BE|KE (override energy scale)
     excitation_energy: float | None = None  # override hv
@@ -149,6 +153,123 @@ def _generate_output_filename(
         return f"{stem}.h5"
 
     return f"{prefix}_{stem}.h5"
+
+
+def _output_path(
+    element: str, input_path: Path, output_dir: Path, region: str, peak: bool
+) -> Path:
+    """Path of the HDF5 file an import writes.
+
+    The output of a PEAK ``.h5`` gets ``_peak`` after the stem: it would
+    otherwise share its name with the input beside it ("Si2p_0001.h5"), or
+    with the output of the ``.ibw`` and ``.vms`` exports of the same
+    measurement.
+    """
+    named = input_path.with_name(f"{input_path.stem}_peak.h5") if peak else input_path
+    filename = _generate_output_filename(
+        _safe_name(element, spaces=False), named, _safe_name(region) if region else "")
+    path = output_dir / filename
+    if path.parent.resolve() != output_dir.resolve():
+        raise ValueError(f"output name {filename!r} leaves the output directory")
+    return path
+
+
+def _compressed_path(output_path: Path) -> Path:
+    """Path of the compressed copy written beside ``output_path``."""
+    return output_path.with_name(output_path.stem + "_compressed" + output_path.suffix)
+
+
+_FINGERPRINT = "source_fingerprint"
+_PEAK_FORMAT = "scienta_peak_h5"
+
+
+def _source_fingerprint(path: Path) -> str:
+    """Identifier of a file's content: its size and SHA-256. Holds no path."""
+    import hashlib
+
+    with open(path, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    return f"{path.stat().st_size}:{digest}"
+
+
+def _record_fingerprint(path: Path, fingerprint: str) -> None:
+    import h5py
+
+    with h5py.File(path, "r+") as f:
+        f[f"misc/{_FINGERPRINT}"] = fingerprint
+
+
+def _recorded_fingerprint(path: Path) -> str | None:
+    """The input identifier recorded in a converted PEAK file, else None."""
+    import h5py
+
+    try:
+        with h5py.File(path, "r") as f:
+            value = f[f"misc/{_FINGERPRINT}"][()]
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError, AttributeError):
+        return None
+    return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+
+def _is_peak_conversion(path: Path) -> bool:
+    """Whether a file is a Toyomacro HDF5 file converted from a PEAK file."""
+    import h5py
+
+    try:
+        with h5py.File(path, "r") as f:
+            value = f["provenance"].attrs.get("source_format")
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError, AttributeError):
+        return False
+    return (value.decode("utf-8") if isinstance(value, bytes) else value) == _PEAK_FORMAT
+
+
+def _not_replaceable(target: Path) -> str | None:
+    """Why no format may write over the existing file ``target``; None if one may.
+
+    An empty file holds nothing to lose: a compression that failed because
+    another program had the earlier copy open leaves one behind. (A folder
+    has the size 0 too on Windows, and is not a file to replace.)
+    """
+    if not target.exists() or (target.is_file() and target.stat().st_size == 0):
+        return None
+    state = probe_peak_h5(target)
+    if state:
+        return "is a Scienta Omicron PEAK measurement file"
+    if state is None:
+        return "cannot be opened as HDF5, so what it holds is not known"
+    if _is_peak_conversion(target):
+        return "was converted from a PEAK file and may hold fit results"
+    return None
+
+
+def _check_output_target(target: Path, input_path: Path, peak: bool) -> None:
+    """Raise ValueError if writing ``target`` would destroy a protected file.
+
+    Protected are the input itself, a PEAK measurement file, a file
+    converted from one, and an HDF5 file that cannot be opened (it may be
+    a measurement another program holds open), unless it is empty. Links
+    are followed. The
+    conversion of a PEAK file (``peak``) replaces nothing at all. Other
+    formats replace an existing output, as they always did.
+    """
+    if not os.path.lexists(target):
+        return
+    if target.resolve() == input_path.resolve() or (
+        target.exists() and input_path.exists() and target.samefile(input_path)
+    ):
+        raise ValueError(
+            f"output {target.name!r} would overwrite the input file; "
+            "choose another output directory"
+        )
+    what = _not_replaceable(target)
+    if what is None and peak:
+        what = "is not replaced by the conversion of a PEAK file"
+    if what is None:
+        return
+    raise ValueError(
+        f"output {target.name!r} already exists and {what}; "
+        "move or remove it, or choose another output directory"
+    )
 
 
 def _validate_data(data: RawSpectrumData) -> None:
@@ -302,7 +423,8 @@ def import_file(
               write HDF5 -> compress
 
     Args:
-        input_path: Path to input file (.pxt, .ibw, .txt, .vms, .npl)
+        input_path: Path to input file (.pxt, .ibw, .txt, .vms, .npl, or a
+            Scienta Omicron PEAK .h5)
         output_dir: Output directory for HDF5 files
         config: Import configuration
         reader: An already-parsed reader for ``input_path``, so that a
@@ -318,12 +440,26 @@ def import_file(
 
     Returns:
         ImportResult with output path and statistics
+
+    Raises:
+        ValueError: Before anything is written, if an output path (the
+            HDF5 file, or its ``_compressed`` copy with
+            ``config.compress``) is the input, a PEAK measurement file, a
+            file converted from one, or an HDF5 file that is not empty
+            and cannot be opened. The conversion of a PEAK file replaces no existing
+            file at all; other formats replace an earlier output. Also
+            if a PEAK input changed while it was converted, or if
+            ``data`` was read from a PEAK file that is gone or cannot be
+            opened now.
     """
     t0 = time.perf_counter()
 
     input_path = Path(input_path)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    peak = is_peak_h5(input_path)
+    fingerprint = _source_fingerprint(input_path) if peak else None
 
     # 1. Create reader and read data
     if reader is None and data is None:
@@ -338,7 +474,15 @@ def import_file(
     # returns its cached object, which would otherwise carry the converted
     # axis into the next import as if it were the file's. The arrays are
     # rebound, never written into, so they are not copied.
-    raw = data if data is not None else reader.read(config.region_index)
+    handed_in = data is not None
+    raw = data if handed_in else reader.read(config.region_index)
+    if raw.metadata.source_format == _PEAK_FORMAT and not peak:
+        # Without the file, neither its name nor the rules for its output
+        # would apply, and an output of another format could be replaced.
+        raise ValueError(
+            f"the data were read from a PEAK file, but {input_path.name} is "
+            "gone or cannot be opened as one now; close it elsewhere and try again"
+        )
     data = dataclasses.replace(raw, metadata=dataclasses.replace(raw.metadata))
     # The file's own axis, before any conversion: stored series align with it.
     file_energy = np.array(data.energy, dtype=np.float64, copy=True)
@@ -388,12 +532,12 @@ def import_file(
     # 6. Generate output filename
     raw_region = (config.region_name_override if config.region_name_override is not None
                   else data.metadata.region)
-    region_name = _safe_name(raw_region) if raw_region else ""
-    output_filename = _generate_output_filename(
-        _safe_name(config.element, spaces=False), input_path, region_name)
-    output_path = output_dir / output_filename
-    if output_path.parent.resolve() != output_dir.resolve():
-        raise ValueError(f"output name {output_filename!r} leaves the output directory")
+    output_path = _output_path(config.element, input_path, output_dir, raw_region, peak)
+    compressed_path = _compressed_path(output_path)
+    # Both names are checked before anything is written.
+    targets = [output_path, compressed_path] if config.compress else [output_path]
+    for target in targets:
+        _check_output_target(target, input_path, peak)
 
     # 7. Write HDF5
     # dim_shape: non-energy dimensions of the original data before flattening
@@ -414,94 +558,125 @@ def import_file(
         "source_file": input_path.name,
     }
 
-    # Use chunked HDF5 for fast creation (no pre-allocation of zeros)
-    opts = HDF5CreateOptions(contiguous=False)
-    with HDF5Writer(output_path, options=opts) as writer:
-        writer.create(
-            n_spectra=n_spectra,
-            n_energy=n_energy,
-            max_components=config.max_components,
-            energy=energy,
-            misc=misc,
-        )
+    # A PEAK conversion takes its names now, so a file that appeared since
+    # the check is not replaced either, and gives them back if it fails.
+    taken: list[Path] = []
+    try:
+        if peak:
+            for target in targets:
+                try:
+                    with open(target, "xb") as f:
+                        taken.append(target)
+                        # Not left empty: an import of another format may
+                        # write over an empty file.
+                        f.write(b"being converted from a PEAK file")
+                except FileExistsError:
+                    _check_output_target(target, input_path, peak)
+                    raise
 
-        # Save dim_shape for 4D navigation
-        if dim_shape:
-            writer.write_dim_shape(dim_shape)
-
-        # Save dim0_is_angle without re-inferring an unknown detector axis.
-        # The reader owns this format-specific classification; extension,
-        # channel count, or instrument name alone are not evidence of angle.
-        detector_role = (
-            data.metadata.dimension_roles[1]
-            if len(data.metadata.dimension_roles) > 1
-            else "unknown"
-        )
-        dim0_is_angle = len(angle) > 1 and detector_role == "emission_angle"
-        writer.write_dim0_is_angle(dim0_is_angle)
-
-        # Provenance: facts read from the upstream input file plus the
-        # reader/importer transform history (Toyomacro-local schema).
-        writer.write_provenance(
-            data.metadata,
-            data.transforms,
-            persist_datetime=config.persist_datetime,
-            persist_vendor_metadata=config.persist_vendor_metadata,
-            vendor_metadata_allowlist=config.vendor_metadata_allowlist,
-            series=(StoredSeries(energy=file_energy, variables=data.corresponding_variables)
-                    if data.corresponding_variables else None),
-        )
-
-        # Write spectra
-        # specdata is [n_energy, n_spectra], HDF5 wants [n_spectra, n_energy]
-        writer.write_spectra_batch(0, specdata.T)
-
-        # Write xytdata in one batch: shape (3, n_spectra)
-        # Row 0 = θ (angle), Row 1 = y, Row 2 = t
-        # Fortran-order flatten: angle varies fastest, then y, then t
-        xyt = np.zeros((3, n_spectra), dtype=np.float32)
-        n_angle = len(angle) if len(angle) > 0 else 1
-
-        if n_angle > 0:
-            # Row 0: tile angle values (θ cycles every n_angle spectra)
-            xyt[0, :] = np.tile(angle, (n_spectra // n_angle) + 1)[:n_spectra]
-
-        if len(dim_shape) >= 3:
-            # 4D+: (n_angle, n_y, n_t, ...) — decompose flat index
-            n_y = dim_shape[1]
-            flat_idx = np.arange(n_spectra, dtype=np.int32)
-            remainder = flat_idx // n_angle
-            xyt[1, :] = (remainder % n_y).astype(np.float32)   # y
-            xyt[2, :] = (remainder // n_y).astype(np.float32)  # t
-        elif len(dim_shape) >= 2:
-            # 3D: (n_angle, n_pos) — y = position, t = 0
-            flat_idx = np.arange(n_spectra, dtype=np.int32)
-            xyt[1, :] = (flat_idx // n_angle).astype(np.float32)
-            # xyt[2] stays 0
-        # else: 2D or less — both y and t stay 0
-
-        writer.write_xytdata_batch(xyt)
-
-    # 8. Compress (optional)
-    compressed = False
-    final_path = output_path
-    if config.compress:
-        try:
-            from toyomacro.io.compression import compress_h5_file_streaming
-
-            compressed_path = output_path.with_name(
-                output_path.stem + "_compressed" + output_path.suffix
+        # Use chunked HDF5 for fast creation (no pre-allocation of zeros)
+        opts = HDF5CreateOptions(contiguous=False)
+        with HDF5Writer(output_path, options=opts) as writer:
+            writer.create(
+                n_spectra=n_spectra,
+                n_energy=n_energy,
+                max_components=config.max_components,
+                energy=energy,
+                misc=misc,
             )
-            compress_h5_file_streaming(
-                input_path=str(output_path),
-                output_path=str(compressed_path),
-                compression="full",
+
+            # Save dim_shape for 4D navigation
+            if dim_shape:
+                writer.write_dim_shape(dim_shape)
+
+            # Save dim0_is_angle without re-inferring an unknown detector axis.
+            # The reader owns this format-specific classification; extension,
+            # channel count, or instrument name alone are not evidence of angle.
+            # dimension_roles follows the file's own dimension order, in which
+            # energy need not come first: the detector axis is the one beside it.
+            detector_role = next(
+                (r for r in data.metadata.dimension_roles if r != "energy"), "unknown"
             )
-            compressed = True
-            final_path = compressed_path
-        except Exception as e:
-            # Compression is optional; fall back to uncompressed
-            print(f"Warning: compression failed ({e}), keeping uncompressed file")
+            dim0_is_angle = len(angle) > 1 and detector_role == "emission_angle"
+            writer.write_dim0_is_angle(dim0_is_angle)
+
+            # Provenance: facts read from the upstream input file plus the
+            # reader/importer transform history (Toyomacro-local schema).
+            writer.write_provenance(
+                data.metadata,
+                data.transforms,
+                persist_datetime=config.persist_datetime,
+                persist_vendor_metadata=config.persist_vendor_metadata,
+                vendor_metadata_allowlist=config.vendor_metadata_allowlist,
+                series=(StoredSeries(energy=file_energy, variables=data.corresponding_variables)
+                        if data.corresponding_variables else None),
+            )
+
+            # Write spectra
+            # specdata is [n_energy, n_spectra], HDF5 wants [n_spectra, n_energy]
+            writer.write_spectra_batch(0, specdata.T)
+
+            # Write xytdata in one batch: shape (3, n_spectra)
+            # Row 0 = θ (angle), Row 1 = y, Row 2 = t
+            # Fortran-order flatten: angle varies fastest, then y, then t
+            xyt = np.zeros((3, n_spectra), dtype=np.float32)
+            n_angle = len(angle) if len(angle) > 0 else 1
+
+            if n_angle > 0:
+                # Row 0: tile angle values (θ cycles every n_angle spectra)
+                xyt[0, :] = np.tile(angle, (n_spectra // n_angle) + 1)[:n_spectra]
+
+            if len(dim_shape) >= 3:
+                # 4D+: (n_angle, n_y, n_t, ...) — decompose flat index
+                n_y = dim_shape[1]
+                flat_idx = np.arange(n_spectra, dtype=np.int32)
+                remainder = flat_idx // n_angle
+                xyt[1, :] = (remainder % n_y).astype(np.float32)   # y
+                xyt[2, :] = (remainder // n_y).astype(np.float32)  # t
+            elif len(dim_shape) >= 2:
+                # 3D: (n_angle, n_pos) — y = position, t = 0
+                flat_idx = np.arange(n_spectra, dtype=np.int32)
+                xyt[1, :] = (flat_idx // n_angle).astype(np.float32)
+                # xyt[2] stays 0
+            # else: 2D or less — both y and t stay 0
+
+            writer.write_xytdata_batch(xyt)
+
+        # 8. Compress (optional)
+        compressed = False
+        final_path = output_path
+        if config.compress:
+            try:
+                from toyomacro.io.compression import compress_h5_file_streaming
+
+                compress_h5_file_streaming(
+                    input_path=str(output_path),
+                    output_path=str(compressed_path),
+                    compression="full",
+                )
+                compressed = True
+                final_path = compressed_path
+            except Exception as e:
+                # Compression is optional; fall back to uncompressed
+                print(f"Warning: compression failed ({e}), keeping uncompressed file")
+
+        if peak:
+            if compressed_path in taken and not compressed:
+                compressed_path.unlink()
+                taken.remove(compressed_path)
+            if _source_fingerprint(input_path) != fingerprint:
+                raise ValueError(f"{input_path.name} changed while it was converted")
+            # Recorded last, so an unfinished file is never reused, and only
+            # for what ensure_h5 would make: not for data handed in, nor for
+            # an axis converted on request.
+            converted = any(t.name == "energy_scale_conversion" for t in data.transforms)
+            if not handed_in and not converted:
+                for target in taken:
+                    _record_fingerprint(target, fingerprint)
+    except BaseException:
+        for target in taken:
+            target.unlink(missing_ok=True)
+        raise
 
     elapsed = time.perf_counter() - t0
     file_size_mb = final_path.stat().st_size / (1024 * 1024)
@@ -535,6 +710,16 @@ def import_file(
     )
 
 
+def _is_peak_input(path: Path) -> bool:
+    """Whether a file in a folder to import is a PEAK file; says if it cannot tell."""
+    if path.suffix.lower() not in HDF5_EXTENSIONS or not path.is_file():
+        return False
+    state = probe_peak_h5(path)
+    if state is None:
+        print(f"  {path.name} SKIPPED: cannot be opened as HDF5")
+    return bool(state)
+
+
 def import_folder(
     input_dir: str | Path,
     output_dir: str | Path,
@@ -555,10 +740,12 @@ def import_folder(
     input_dir = Path(input_dir)
     output_dir = Path(output_dir)
 
-    # Find all supported files
+    # Find all supported files. An .h5 is one only if it is a PEAK spectrum
+    # file: Toyomacro's own HDF5 files in the folder are not inputs.
     supported_exts = {".pxt", ".ibw", ".txt", ".vms", ".npl"}
     files = sorted(
-        f for f in input_dir.iterdir() if f.suffix.lower() in supported_exts
+        f for f in input_dir.iterdir()
+        if f.suffix.lower() in supported_exts or _is_peak_input(f)
     )
 
     if not files:
@@ -595,7 +782,9 @@ def import_folder(
 # Transparent import: ensure_h5() gateway
 # ============================================================
 
-# Raw formats that can be auto-converted to HDF5
+# Raw formats that can be auto-converted to HDF5, as far as the extension
+# identifies one. A Scienta Omicron PEAK ``.h5`` is also a raw format, but
+# shares its extension with the output and is recognised by content.
 RAW_EXTENSIONS: set[str] = {".pxt", ".ibw", ".txt", ".vms", ".npl"}
 
 # XPS element pattern: matches Si2p, O1s, Au4f, Ta4f, C1s, etc.
@@ -636,6 +825,8 @@ def _find_existing_h5(source_path: Path, output_dir: Path) -> list[Path] | None:
     or just ``{source_stem}.h5`` (when prefix is redundant).  We match
     h5 filenames that *end* with the source stem (possibly preceded by
     ``_``) so that "O1s.txt" does not falsely match "O1s_arpes.h5".
+    A PEAK measurement file, or the conversion of one, is never the
+    output of another format, whatever its name.
 
     Returns:
         List of existing .h5 paths if found and newer, else None
@@ -652,9 +843,160 @@ def _find_existing_h5(source_path: Path, output_dir: Path) -> list[Path] | None:
             h5_stem == source_stem
             or h5_stem.endswith(f"_{source_stem}")
         ) and h5_file.stat().st_mtime >= source_mtime:
+            if is_peak_h5(h5_file) or _is_peak_conversion(h5_file):
+                continue
             candidates.append(h5_file)
 
     return sorted(candidates) if candidates else None
+
+
+def _holds_fit(path: Path) -> bool:
+    """Whether a converted file holds fit results: a value that is not 0 or NaN."""
+    import h5py
+
+    from toyomacro.io.compression import decode_fitpara_from_h5
+
+    def any_value(values: np.ndarray) -> bool:
+        return bool(np.any(np.nan_to_num(values) != 0))
+
+    try:
+        with h5py.File(path, "r") as f:
+            if "fitpara" in f:
+                ds, step = f["fitpara"], 100_000
+                if any(any_value(ds[i:i + step]) for i in range(0, ds.shape[0], step)):
+                    return True
+            return "fitpara_compressed" in f and any_value(decode_fitpara_from_h5(f))
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError, ImportError):
+        return False
+
+
+def _ensure_peak_h5(
+    filepath: Path, element: str, compress: bool, out_dir: Path
+) -> list[Path]:
+    """:func:`ensure_h5` for a PEAK file: one region, reused by content.
+
+    An existing file is returned only if it has the name this conversion
+    would get and records the content of this very input. Anything else at
+    that name makes :func:`import_file` raise. With ``compress`` and both
+    the plain file and its compressed copy there, the one that holds fit
+    results is returned; if both do, the one with the later modification
+    time, which opening a file for writing can change too. A fit that was
+    interrupted counts as one.
+    """
+    reader = create_reader(filepath, "peak")
+    plain = _output_path(element, filepath, out_dir, reader.read().metadata.region, True)
+    packed = _compressed_path(plain)
+    candidates = [p for p in ([packed, plain] if compress else [plain]) if p.is_file()]
+    if candidates:
+        fingerprint = _source_fingerprint(filepath)
+        candidates = [p for p in candidates if _recorded_fingerprint(p) == fingerprint]
+        if len(candidates) == 2:
+            candidates = [p for p in candidates if _holds_fit(p)] or candidates[:1]
+        if candidates:  # max() keeps the first, the compressed copy, on a tie
+            return [max(candidates, key=lambda p: p.stat().st_mtime_ns)]
+    config = ImportConfig(element=element, compress=compress)
+    return [import_file(filepath, out_dir, config, reader=reader).output_path]
+
+
+def _region_configs(
+    reader: BaseReader, filepath: Path, compress: bool
+) -> list[ImportConfig]:
+    """How :func:`ensure_h5` imports each region of a multi-region file.
+
+    Each region is a separate .h5 and gets its own element detection — no
+    fallback to a file-level element (which can be wrong for
+    Survey/Overview). Names are made unique by the *output file* they
+    produce, not by the region name: distinct names can normalise to the
+    same file ("C 1s/3" and "C 1s/6" both give C1s_...), and one would
+    silently overwrite the other.
+    """
+    configs: list[ImportConfig] = []
+    used: set[str] = set()
+    for i in range(reader.n_regions):
+        rname = reader.region_names[i]
+        base = _safe_name(rname)
+
+        # Per-region element: detect from region name
+        region_element = detect_element(rname)
+        if region_element is None:
+            # Survey / Overview / Wide / unknown → keep region name
+            region_element = base
+
+        region_suffix, k = base, 1
+        while _generate_output_filename(region_element, filepath, region_suffix) in used:
+            k += 1
+            region_suffix = f"{base}_{k}"
+        used.add(_generate_output_filename(region_element, filepath, region_suffix))
+
+        configs.append(ImportConfig(
+            element=region_element,
+            compress=compress,
+            region_index=i,
+            region_name_override=region_suffix,
+        ))
+    return configs
+
+
+def _region_targets(filepath: Path, out_dir: Path, config: ImportConfig) -> list[Path]:
+    """The files the import of one region writes; none if its name makes no file name."""
+    try:
+        plain = _output_path(config.element, filepath, out_dir, config.region_name_override, False)
+    except ValueError:
+        return []
+    return [plain, _compressed_path(plain)] if config.compress else [plain]
+
+
+def _how_to_import(config: ImportConfig) -> str:
+    """The end of a warning about a region whose output name is taken."""
+    return (
+        ". Move that file away, then import this region alone, since the others are "
+        "reused as they are: import_file(path, output_dir, ImportConfig("
+        f"element={config.element!r}, region_index={config.region_index}, "
+        f"region_name_override={config.region_name_override!r}, "
+        f"compress={config.compress}))"
+    )
+
+
+def _regions_still_missing(
+    filepath: Path, out_dir: Path, existing: list[Path], compress: bool
+) -> list[str]:
+    """Warnings for regions whose output name a file holds that is not replaced.
+
+    The converted files are reused as a whole, so such a region would be
+    missing without a word from the second call on. The input is read only
+    if a file that may not be replaced has a name ending like an output of
+    it; an input that cannot be read then gives no warnings.
+    """
+    stem = filepath.stem
+    ends = (stem, f"{stem}_compressed") if compress else (stem,)
+    if not any(
+        path not in existing
+        and any(path.stem == end or path.stem.endswith(f"_{end}") for end in ends)
+        and _not_replaceable(path)
+        for path in out_dir.glob("*.h5")
+    ):
+        return []
+    messages: list[str] = []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ReaderWarning)
+            reader = create_reader(filepath)
+            configs = _region_configs(reader, filepath, compress) if reader.n_regions > 1 else []
+        for config in configs:
+            targets = _region_targets(filepath, out_dir, config)
+            if targets and targets[0] in existing:
+                continue
+            for target in targets:
+                if why := _not_replaceable(target):
+                    name = _safe_name(reader.region_names[config.region_index])
+                    messages.append(
+                        f"{filepath.name}: region {config.region_index} ({name!r}) is missing: "
+                        f"{target.name!r} {why}{_how_to_import(config)}"
+                    )
+                    break
+    except Exception:
+        return []  # the converted files are still good without the input
+    return messages
 
 
 def ensure_h5(
@@ -668,11 +1010,20 @@ def ensure_h5(
     This is the gateway function for transparent file import. All GUI and
     Web API code paths should use this to open files.
 
-    - .h5/.hdf5 files are returned as-is
+    - .h5/.hdf5 files are returned as-is, except a Scienta Omicron PEAK
+      spectrum file, which is an instrument file and is converted
     - Raw formats (.pxt, .ibw, .txt, .vms, .npl) are auto-converted
-    - Previously converted files are reused (mtime-based check)
+    - Previously converted files are reused (mtime-based check).
+      The conversion of a PEAK file is reused by content instead: if it
+      records the size and SHA-256 of this input. With ``compress``, one
+      that was made without compression is returned as it is, and where
+      both forms exist the one that holds fit results is
     - Multi-region files produce one .h5 per region; a region that fails
-      to import is left out with a :class:`RegionImportWarning`
+      to import is left out with a :class:`RegionImportWarning`. If its
+      output name is held by a file that may not be replaced, the warning
+      says how to import that region alone and comes with every call that
+      would write to that name, unless the file cannot be opened and is
+      newer than the input: it is then taken for the converted region
 
     Args:
         filepath: Path to any supported XPS data file
@@ -684,7 +1035,9 @@ def ensure_h5(
         List of Path objects to HDF5 files (one per region)
 
     Raises:
-        ValueError: If file format is unsupported
+        ValueError: If file format is unsupported, or the output name is
+            held by a file that is not to be replaced (see
+            :func:`import_file`)
         FileNotFoundError: If file does not exist
     """
     filepath = Path(filepath)
@@ -692,9 +1045,13 @@ def ensure_h5(
     if not filepath.exists():
         raise FileNotFoundError(f"File not found: {filepath}")
 
-    # Already HDF5 -> return as-is
-    if filepath.suffix.lower() in (".h5", ".hdf5"):
-        return [filepath]
+    # Already HDF5 -> return as-is, unless it is an instrument's HDF5
+    if filepath.suffix.lower() in HDF5_EXTENSIONS:
+        if not is_peak_h5(filepath):
+            return [filepath]
+        return _ensure_peak_h5(
+            filepath, element or detect_element(filepath) or filepath.stem,
+            compress, Path(output_dir or filepath.parent))
 
     # Check extension is supported
     if filepath.suffix.lower() not in RAW_EXTENSIONS:
@@ -708,6 +1065,8 @@ def ensure_h5(
     # Check for existing converted .h5 files
     existing = _find_existing_h5(filepath, out_dir)
     if existing is not None:
+        for message in _regions_still_missing(filepath, out_dir, existing, compress):
+            warnings.warn(message, RegionImportWarning, stacklevel=2)
         return existing
 
     # Import: check number of regions
@@ -725,44 +1084,16 @@ def ensure_h5(
         result = import_file(filepath, out_dir, config, reader=reader)
         results.append(result.output_path)
     else:
-        # Multi-region: import each region as a separate .h5
-        # Each region gets its own element detection — no fallback to
-        # a file-level element (which can be wrong for Survey/Overview).
-        # Names are made unique by the *output file* they produce, not by
-        # the region name: distinct names can normalise to the same file
-        # ("C 1s/3" and "C 1s/6" both give C1s_...), and one would
-        # silently overwrite the other.
-        used: set[str] = set()
-        for i in range(n_regions):
-            rname = reader.region_names[i]
-            base = _safe_name(rname)
-
-            # Per-region element: detect from region name
-            region_element = detect_element(rname)
-            if region_element is None:
-                # Survey / Overview / Wide / unknown → keep region name
-                region_element = base
-
-            region_suffix, k = base, 1
-            while _generate_output_filename(region_element, filepath, region_suffix) in used:
-                k += 1
-                region_suffix = f"{base}_{k}"
-            used.add(_generate_output_filename(region_element, filepath, region_suffix))
-
-            config = ImportConfig(
-                element=region_element,
-                compress=compress,
-                region_index=i,
-                region_name_override=region_suffix,
-            )
+        for config in _region_configs(reader, filepath, compress):
+            i = config.region_index
             try:
                 result = import_file(filepath, out_dir, config, reader=reader)
                 results.append(result.output_path)
             except Exception as e:
-                warnings.warn(
-                    f"{filepath.name}: region {i} ({base!r}) was not imported: {e}",
-                    RegionImportWarning,
-                    stacklevel=2,
-                )
+                message = (f"{filepath.name}: region {i} ({_safe_name(reader.region_names[i])!r}) "
+                           f"was not imported: {e}")
+                if any(_not_replaceable(t) for t in _region_targets(filepath, out_dir, config)):
+                    message += _how_to_import(config)
+                warnings.warn(message, RegionImportWarning, stacklevel=2)
 
     return results

@@ -10,6 +10,83 @@ archived on Zenodo for a citable DOI.
 
 ### Added
 
+- **Reader for Scienta Omicron PEAK HDF5 spectrum files
+  (`PeakH5Reader`, format `"peak"`).** A PEAK `.h5` file is recognised
+  by its content (root `vendor = "Scienta Omicron"`, `type =
+  "Spectrum"`, and an `acquisition/spectrum/data` group holding a `data`
+  dataset), because the
+  extension is shared with Toyomacro's own HDF5 files; `is_peak_h5()`
+  is that test. `create_reader`, `detect_format`, `import_file`,
+  `import_folder`, `ensure_h5` and `toyomacro import --format peak`
+  accept such a file.
+  - The detector image comes back as `specdata[n_energy, n_detector]`.
+    PEAK stores it detector-first; the transposition and the stored
+    shape are recorded (`transforms`, `original_shape`,
+    `dimension_roles`). Neither axis is reversed.
+  - Both axes are channel centres, `offset + delta * i` from the axis
+    attributes. The axis datasets in the file start on a channel edge,
+    half a step away; the centres are what PEAK writes to the `.ibw`,
+    `.csv` and `.vms` exports of the same spectrum. A file without
+    usable `offset` / `delta` / `count` is read from the stored values
+    with a `ReaderWarning`, and the axes read that way are recorded
+    in the transform history (`axis_stored_values`), so the converted
+    file says so too. If the attributes and the stored values do not
+    lie that half step apart, the file is refused (`ValueError`).
+  - The energy axis is returned in eV. Its unit is read from the axis:
+    `meV` and `keV` are converted (recorded as
+    `energy_unit_conversion`), any other unit raises `ValueError`, and
+    an axis without a unit is taken as eV with a `ReaderWarning` and a
+    record of the assumption (`energy_unit_assumed`). The excitation
+    energy and the pass energy are converted by their own units in the
+    same way; one in an unknown unit is left unknown with a
+    `ReaderWarning`.
+  - Whether the axis is binding or kinetic energy is stated twice in
+    the file, by `energy_mode` and by the label of the axis. If the two
+    contradict each other the file is refused (`ValueError`): the
+    importer converts the axis by this statement. If `energy_mode` is
+    missing, the label is used; with neither, the axis is taken as
+    kinetic energy with a `ReaderWarning` and a record of the
+    assumption (`energy_scale_assumed`). An `energy_mode` that is
+    stated but names neither scale, or is not a text, is not passed on: the label is used
+    with a `ReaderWarning`, and without a label that says so the file
+    is refused. `energy_scale` is reported as `"Binding"` or
+    `"Kinetic"` however the file spells it (`binding`, `Binding
+    Energy`).
+  - The second dimension is `"emission_angle"` when its axis unit is
+    `deg`, `"position"` when it is `mm`, otherwise `"unknown"`.
+  - Excitation energy, pass energy, lens mode and loop count are taken
+    from the file with origin `"file"`; an excitation energy of 0 is
+    left unknown. `acquisition_mode` is left empty: PEAK's own value
+    (`"Image"`) and `is_sweep` stay in `vendor_metadata`, as does every
+    other single-valued dataset (sample and user names included; these
+    stay in memory and are not written to the output unless asked).
+  - Intensity is labelled as the file labels it: unit `au`, semantics
+    `"arbitrary"`.
+  - Scope: one 1D spectrum or one energy x detector image per file, as
+    written by files with root `version` 5. Three or more dimensions
+    raise `ValueError`. The reader was checked against the `.ibw`,
+    `.csv` and `.vms` exports of five laboratory Al Kα spectra in
+    Transmission lens mode; an Angular-mode file has not been examined.
+  - The converted file is named `..._peak.h5` (`Si2p_0001.h5` gives
+    `Si2p_0001_peak.h5`), so it can stand beside its input and beside
+    the outputs of the `.ibw` and `.vms` exports of the same
+    measurement. It never replaces an existing file, not even its own
+    earlier output: `import_file` raises `ValueError` before writing,
+    and a conversion that fails leaves no file behind. To convert
+    again, remove the old file or give another output directory.
+  - `ensure_h5` returns an existing conversion of a PEAK file if it has
+    that name and records the size and SHA-256 of this very input
+    (`misc/source_fingerprint`; no path), whatever the time stamps say.
+    Any other file at that name raises `ValueError`. The record is
+    written only for what `ensure_h5` would itself make, not for data
+    handed in (`data=`) or an axis converted with `energy_scale`. With
+    `compress=True`, a conversion made without compression is returned
+    as it is; if both forms exist, the one that holds fit results is
+    returned, or the one with the later modification time if both do.
+  - Data read from a PEAK file and handed to `import_file` (`data=`) are
+    refused with `ValueError` if the file is gone or cannot be opened
+    at that time.
+
 - **`VarProFitter`: caller-supplied background columns, fixed widths,
   and a leading-axis batch layout.** All three are opt-in; with the
   defaults, `fit_single` and `fit_batch` return the same numbers as
@@ -94,6 +171,34 @@ archived on Zenodo for a citable DOI.
 
 ### Changed
 
+- **`ensure_h5` converts a PEAK `.h5` instead of returning it.** Any
+  `.h5` / `.hdf5` path used to be returned as it was, on the assumption
+  that it was already a Toyomacro file; a PEAK spectrum file then failed
+  later for want of `specdata`. Other HDF5 files are still returned
+  untouched.
+- **The importer refuses to write over a PEAK measurement file.** An
+  output of any format could take the name of one, since both end in
+  `.h5` (`Si2p_0001.ibw` writes `Si2p_0001.h5`, the name PEAK gave the
+  measurement itself). `import_file` now raises `ValueError` before
+  writing if an output path, or its `_compressed` copy, is the input, a
+  PEAK file, a file converted from one, a link to any of these, or an
+  HDF5 file that is not empty and cannot be opened. Give another output
+  directory in that case. An existing output that is damaged used to be
+  replaced and now has to be removed first. `ensure_h5` does not take a
+  PEAK file or a file converted from one for an earlier output of
+  another format, as far as it can open them to tell; a file that cannot
+  be opened is still returned by its name and time. If such a file holds
+  the output name of one region of a multi-region input, `ensure_h5`
+  warns with every call (`RegionImportWarning`), not only the first, and
+  says how to import that region alone. Otherwise the formats read
+  before keep their rules: a new import replaces the earlier output, and
+  `ensure_h5` reuses by name and modification time.
+- **`toyomacro convert` leaves PEAK measurement files out** and says so,
+  instead of rewriting them and counting them as converted.
+- The importer takes the detector role from the dimension beside
+  `"energy"` in `dimension_roles`, not from its second entry, so a
+  reader may state the roles in the file's own dimension order. The
+  existing readers put energy first and are unaffected.
 - **MCP `lookup_binding_energy`**: `spin_orbit_split_eV` is now the
   reference value, given only for a `provisional` entry, and `null`
   otherwise. Of the 888 levels the tool answers:
@@ -114,6 +219,24 @@ archived on Zenodo for a citable DOI.
   of the 579 reference levels are reachable through `get_spin_orbit`
   only. The value is approximate and is not what the fitters hold a
   doublet at.
+
+### Fixed
+
+- **Intensities that are not whole numbers are no longer cut off by
+  `"full"` compression.** Spectra within 0–65535 were converted to
+  `uint16` without a look at their fractions, so 0.7 became 0 and an
+  image normalised to 0–1 became almost all zeros; `import_file`
+  compresses by default. Such spectra now stay in `specdata` as float32,
+  as spectra outside the range already did
+  (`compress_h5_file_streaming` and `voigtfit.h5io.compress_h5_file`).
+  Whole-number spectra are stored as before. Files already compressed
+  cannot be restored; the uncompressed file beside them still holds the
+  values.
+- **A streaming fit of a compressed file into a new file no longer keeps
+  the fit of its input beside its own** (`write_mode` `"new_file"` and
+  `"temp_then_move"`). The output was given a copy of the input's
+  `fitpara_compressed` next to the new `fitpara`, so a reader of the
+  compressed form found the old values.
 
 ### Known issues
 
