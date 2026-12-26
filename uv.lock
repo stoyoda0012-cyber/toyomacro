@@ -1960,7 +1960,7 @@ wheels = [
 
 [[package]]
 name = "toyomacro"
-version = "0.8.0"
+version = "0.8.1"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
@@ -2008,7 +2008,7 @@ requires-dist = [
     { name = "lmfit", specifier = ">=1.2" },
     { name = "lz4", specifier = ">=4.0" },
     { name = "matplotlib", specifier = ">=3.8" },
-    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.2" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.2,<2" },
     { name = "mlx", marker = "extra == 'mlx'", specifier = ">=0.16" },
     { name = "mlx-metal", marker = "extra == 'mlx'", specifier = ">=0.16" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.5" },

@@ -8,6 +8,8 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
 ### Changed
 
 - **MCP `lookup_binding_energy` no longer gives a `provisional`
@@ -18,14 +20,15 @@ archived on Zenodo for a citable DOI.
   unchanged and still carries the table value with its state and
   reason.
   - Why: `provisional` means that another bundled value agreed, and for
-    226 of the 259 `provisional` entries that table is an integer-eV
-    one, compared within 1.1 eV. A splitting about 1 eV off passes: Bi
+    226 of the 259 `provisional` entries that value is from an
+    integer-eV table, compared within 1.1 eV. A splitting about 1 eV off passes: Bi
     5d is 2.1 eV in the reference against 3 and 2 in the two integer
     tables, As 3p 5.9 against 5 and 6, Br 3p 7.8 against 7 and 8. For
     45 of the 226 a supporting value lies 0.8 eV or more from the
     reference value. The other 33 agreed with, or also with, the
-    fitters' in-code value, which has no recorded source. v0.8.0 described these as approximate; a headline
-    number said more than that check supports.
+    fitters' in-code value, which has no recorded source. v0.8.0
+    described these as approximate; a headline number said more than
+    that check supports.
   - `spin_orbit.json` holds the same values and states. The
     descriptions of `adopted` and `provisional` in its `_meta` are
     reworded: `adopted` requires a check against an independent
@@ -35,6 +38,25 @@ archived on Zenodo for a citable DOI.
   - No value was compared with a measurement in this change, and none
     is adopted. The fitters, `BindingEnergy.lookup`,
     `get_spin_orbit_split` and the intensity ratio are untouched.
+
+### Fixed
+
+- **A new install of the `mcp` extra could not start the MCP server.**
+  The extra asked for `mcp>=1.2` with no upper bound, and an install
+  made today resolves to mcp 2, where the `FastMCP` class the server
+  imports has been renamed: `python -m toyomacro.mcp_server` stopped
+  with `ModuleNotFoundError`. The extra now asks for `mcp>=1.2,<2`. An
+  existing v0.8.0 environment is repaired with `pip install "mcp<2"`.
+  The server has not been ported to mcp 2.
+
+### Known issues
+
+- **No spin-orbit entry is `adopted`**, so MCP `lookup_binding_energy`
+  gives no splitting for any level. The table value is in the nested
+  `spin_orbit` object and from `BindingEnergy.get_spin_orbit`, with its
+  state; it was not compared with a measurement.
+- Those recorded under [0.8.0] stand unchanged; nothing in this patch
+  touches them.
 
 ## [0.8.0] - 2026-12-26
 
@@ -2996,7 +3018,8 @@ still listed under "Unreleased"; they are moved here unedited.
   (PXT/VAMAS/NPL/two-column text).
 - Runnable examples, MCP server, CI on Linux/macOS × Python 3.11/3.12.
 
-[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.5.1...v0.6.0

@@ -1,11 +1,11 @@
 # Test inventory
 
-This suite has **3,075 automated tests** across **109 files**, in two
+This suite has **3,076 automated tests** across **109 files**, in two
 locations:
 
 | Location | Scope | Files | Tests |
 |---|---|--:|--:|
-| `tests/` | Library body — lineshapes, backgrounds, templates, I/O, quantification, meta | 71 | 1,912 |
+| `tests/` | Library body — lineshapes, backgrounds, templates, I/O, quantification, meta | 71 | 1,913 |
 | `src/toyomacro/voigtfit/tests/` | VoigtFit engine — solvers, encoders, information theory | 38 | 1,163 |
 
 Every test here runs on a plain `pip install` (no GUI or instrument
@@ -21,7 +21,7 @@ values to copy in, when one of them drifts.
 Tests fall into two purposes. The distinction matters when deciding
 what to run:
 
-- **Contract / regression** (2,643 tests, 86%) — guarantee the library
+- **Contract / regression** (2,644 tests, 86%) — guarantee the library
   behaves correctly: lineshape math, background algorithms, solver
   routing, file readers, template conversion, and the reference-data
   tables. Fast, deterministic.
@@ -49,7 +49,7 @@ pytest -k "not gvrt and not si2p and not encoder and not roundtrip and not multi
 Twelve of the tests counted on this page assert a wall-clock rate or an
 elapsed time, so they fail on hardware slower than the machine their
 thresholds were set on rather than on a defect. They carry the `perf`
-marker; `pytest -m "not perf"` drops them and leaves 3,063. Marking
+marker; `pytest -m "not perf"` drops them and leaves 3,064. Marking
 changes nothing about what is collected, so every count here still
 holds.
 
@@ -98,7 +98,7 @@ numerical source, commit it first and then regenerate, so that
 cannot check `source_commit` and skips that one test; the source digest
 and the bytes are checked everywhere.
 
-## Library body — `tests/` (1,912)
+## Library body — `tests/` (1,913)
 
 ### Claim guards — noise model, versions, backends, comparisons (181)
 | Tests | File | Guards |
@@ -198,10 +198,10 @@ and the bytes are checked everywhere.
 | 82 | `test_spin_orbit_reference.py` | The spin-orbit reference: the bundled file equals its build, binding energies the 2018/2019 papers print, every answer by digest, the rules (signs kept, no splitting read from a pair printed equal or stored as one value, support needs a tolerance below the splitting), that the fitters do not read it, and the j-resolved cross-section ratio |
 | 3 | `test_angular_correction_limits.py` | Angular-correction lookup rejects under-specified input |
 
-### MCP server (37)
+### MCP server (38)
 | Tests | File | Guards |
 |--:|---|---|
-| 37 | `test_mcp_server.py` | MCP server tools (direct call, no transport), including the spin-orbit reference entry of `lookup_binding_energy`, unit-status pass-through, the refusal of hν ≤ BE as a JSON error, and the startup preload of what they import |
+| 38 | `test_mcp_server.py` | MCP server tools (direct call, no transport), including the spin-orbit reference entry of `lookup_binding_energy`, unit-status pass-through, the refusal of hν ≤ BE as a JSON error, and the startup preload of what they import |
 
 ## VoigtFit engine — `src/toyomacro/voigtfit/tests/` (1,163)
 
