@@ -12,7 +12,13 @@ For XPS fitting, z = (E - E₀ + iγ) / (σ√2) with typical:
 Strategy:
 - Pre-compute w(x + iy) for a 2D grid of (x, y) values
 - Use bilinear interpolation for GPU-friendly evaluation
-- Fall back to scipy for out-of-range values
+- Outside the grid, |z| exceeds 15 and the asymptotic series of w(z) is
+  used instead (MLX); the NumPy lookup calls scipy there
+
+Domain. The table covers ``|x| <= 15`` and ``0 <= y <= 16`` with
+``x = (E - c)/(σ√2)`` and ``y = γ/(σ√2)``. Before this was extended the
+table stopped at ``y ∈ [0.01, 1]`` (``0.707 <= σ/γ <= 70.7``) and the MLX
+lookups returned the value at the edge for anything outside it.
 """
 
 import numpy as np
@@ -36,30 +42,69 @@ INV_SQRTPI = 1.0 / SQRTPI
 # Lookup Table for Faddeeva Function
 # ============================================================
 
+# Coefficients a_k = (2k-1)!!/2^k of the asymptotic series
+#     w(z) ~ (i/√π) Σ_k a_k z^-(2k+1),   Im z >= 0, |z| -> ∞
+# (Abramowitz & Stegun 7.1.23, written for w). Seven terms: at |z| = 15 the
+# first omitted term is 6e-15 relative to the leading one, far below float32.
+_ASYMPTOTIC_COEFFS = (1.0, 0.5, 0.75, 1.875, 6.5625, 29.53125, 162.421875)
+
+
 class FaddeevaTable:
     """
     Pre-computed lookup table for Faddeeva function.
 
     Grid specifications:
     - x: [-15, 15] with 1501 points (dx = 0.02)
-    - y: [0.01, 1.0] with 100 points (log-spaced for better resolution at small y)
+    - y: a row at y = 0, then log-spaced rows from about 1e-3 to about 16.
+      The rows inside ``y_range`` (default [0.01, 1.0], 100 points) are the
+      original grid; the same ratio is continued below and above it.
 
-    Accuracy: ~10^-6 relative error via bilinear interpolation
+    Interpolation is bilinear in x and, in y, linear in log y — except in the
+    first interval (0 to the first positive row), where it is linear in y.
+    Outside the table ``|z| > 15`` holds, and the MLX lookups switch to the
+    asymptotic series (:func:`_asymptotic_w_mlx`).
+
+    Accuracy: set by the x step. The interpolation error of Re w is at most
+    about 1e-4 in absolute terms (near x = 0 for small y) and falls quickly
+    with |x|.
     """
 
     def __init__(self, x_range=(-15, 15), x_points=1501,
-                 y_range=(0.01, 1.0), y_points=100):
-        """Initialize and compute lookup table."""
+                 y_range=(0.01, 1.0), y_points=100,
+                 y_extent=(1.0e-3, 16.0)):
+        """Initialize and compute lookup table.
+
+        ``y_range`` and ``y_points`` define the core log-spaced rows;
+        ``y_extent`` is how far the same spacing is continued on either side
+        (to the first row at or beyond each end). A row at y = 0 is always
+        added. ``y_extent[1]`` must be at least ``max(|x_range|)`` so that
+        every point outside the table has ``|z|`` beyond it.
+        """
         import scipy.special as sps
 
         self.x_min, self.x_max = x_range
-        self.y_min, self.y_max = y_range
         self.nx = x_points
-        self.ny = y_points
 
         # Grid
         self.x_grid = np.linspace(self.x_min, self.x_max, self.nx)
-        self.y_grid = np.geomspace(self.y_min, self.y_max, self.ny)  # Log-spaced
+        core = np.geomspace(y_range[0], y_range[1], y_points)  # Log-spaced
+        log_ratio = np.log(core[1] / core[0])
+        n_below = max(0, int(np.ceil(np.log(y_range[0] / y_extent[0]) / log_ratio - 1e-9)))
+        # Above the core the rows are four times denser: w falls like 1/y
+        # there, and the derivative formulas amplify the interpolation error
+        # by 2|z|².
+        log_ratio_above = log_ratio / 4.0
+        n_above = max(
+            0, int(np.ceil(np.log(y_extent[1] / y_range[1]) / log_ratio_above - 1e-9))
+        )
+        below = y_range[0] * np.exp(-log_ratio * np.arange(n_below, 0, -1))
+        above = y_range[1] * np.exp(log_ratio_above * np.arange(1, n_above + 1))
+        self.y_grid = np.concatenate([[0.0], below, core, above])
+        self.ny = len(self.y_grid)
+        self.y_min = 0.0
+        self.y_max = float(self.y_grid[-1])
+        if self.y_max < max(abs(self.x_min), abs(self.x_max)):
+            raise ValueError("y_extent[1] must reach max(|x_range|)")
 
         self.dx = self.x_grid[1] - self.x_grid[0]
 
@@ -72,11 +117,42 @@ class FaddeevaTable:
         self.w_real = W.real.astype(np.float32)  # (ny, nx)
         self.w_imag = W.imag.astype(np.float32)  # (ny, nx)
 
+        # Derivative tables, formed in float64 before the cast. In float32
+        # the identities lose their leading terms: dw/dz = -2zw + 2i/√π to a
+        # part in 2|z|², and d(zw)/dz = w + z dw/dz to a part in 4|z|⁴.
+        dW = -2.0 * Z * W + 2j / SQRTPI
+        self.dw_real = dW.real.astype(np.float32)
+        self.dw_imag = dW.imag.astype(np.float32)
+        self.dzw_real = (W + Z * dW).real.astype(np.float32)   # Re d(zw)/dz
+        self._deriv_mlx = None
+
         # MLX arrays (lazy initialization)
         self._w_real_mlx = None
         self._w_imag_mlx = None
         self._x_grid_mlx = None
         self._y_grid_mlx = None
+
+    def y_index(self, y):
+        """Row index and weight for y (NumPy; scalar or array).
+
+        Returns ``(iy0, fy)`` with ``iy1 = iy0 + 1``: the value is
+        ``(1 - fy) * row[iy0] + fy * row[iy1]``. ``y`` is limited to the
+        table first; points beyond ``y_max`` are the caller's to replace
+        (see :meth:`outside`).
+        """
+        y = np.clip(np.asarray(y, dtype=np.float64), self.y_min, self.y_max)
+        iy0 = np.clip(np.searchsorted(self.y_grid, y, side="right") - 1, 0, self.ny - 2)
+        y0 = self.y_grid[iy0]
+        y1 = self.y_grid[iy0 + 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f_log = (np.log(y) - np.log(y0)) / (np.log(y1) - np.log(y0))
+        f_lin = (y - y0) / (y1 - y0)
+        fy = np.clip(np.where(iy0 == 0, f_lin, f_log), 0.0, 1.0)
+        return iy0, fy
+
+    def outside(self, x, y):
+        """True where ``x + iy`` is not covered by the table (NumPy or MLX)."""
+        return (x < self.x_min) | (x > self.x_max) | (y > self.y_max)
 
     def _ensure_mlx(self):
         """Convert to MLX arrays if needed."""
@@ -85,6 +161,13 @@ class FaddeevaTable:
             self._w_imag_mlx = mx.array(self.w_imag)
             self._x_grid_mlx = mx.array(self.x_grid.astype(np.float32))
             self._y_grid_mlx = mx.array(self.y_grid.astype(np.float32))
+
+    def _ensure_deriv_mlx(self):
+        """MLX copies of the derivative tables (dw_real, dw_imag, dzw_real)."""
+        if self._deriv_mlx is None:
+            self._deriv_mlx = (mx.array(self.dw_real), mx.array(self.dw_imag),
+                               mx.array(self.dzw_real))
+        return self._deriv_mlx
 
     def lookup_numpy(self, x, y):
         """
@@ -95,49 +178,27 @@ class FaddeevaTable:
             y: Imaginary part (scalar or array, must be same for all x in typical use)
 
         Returns:
-            w: Complex Faddeeva function values
+            w: Complex Faddeeva function values. Points outside the table
+            are computed with ``scipy.special.wofz``.
         """
         import scipy.special as sps
 
         x = np.asarray(x, dtype=np.float32)
         y = np.asarray(y, dtype=np.float32)
 
-        # For out-of-range values, use scipy directly
-        out_of_range = (x < self.x_min) | (x > self.x_max) | (y < self.y_min) | (y > self.y_max)
-
-        if np.any(out_of_range):
-            # Clip for table lookup
-            x_clip = np.clip(x, self.x_min, self.x_max - 1e-6)
-            y_clip = np.clip(y, self.y_min, self.y_max - 1e-6)
-        else:
-            x_clip = x
-            y_clip = y
+        out_of_range = self.outside(x, y) | np.zeros(x.shape, dtype=bool)
+        x_clip = np.clip(x, self.x_min, self.x_max)
 
         # Find grid indices
         ix = (x_clip - self.x_min) / self.dx
-        ix0 = np.floor(ix).astype(int)
-        ix1 = np.minimum(ix0 + 1, self.nx - 1)
+        ix0 = np.clip(np.floor(ix).astype(int), 0, self.nx - 2)
+        ix1 = ix0 + 1
         fx = ix - ix0
 
-        # For y, use log-space search
-        iy = np.searchsorted(self.y_grid, y_clip) - 1
-        iy = np.clip(iy, 0, self.ny - 2)
-        iy0 = iy
-        iy1 = iy + 1
-
-        # Interpolation weight in y (linear in log space)
-        log_y = np.log(y_clip)
-        log_y0 = np.log(self.y_grid[iy0])
-        log_y1 = np.log(self.y_grid[iy1])
-        fy = (log_y - log_y0) / (log_y1 - log_y0 + 1e-10)
-        fy = np.clip(fy, 0, 1)
-
-        # Bilinear interpolation
-        # Handle broadcast for scalar y
-        if np.ndim(iy0) == 0:
-            iy0 = np.full_like(ix0, int(iy0))
-            iy1 = np.full_like(ix0, int(iy1))
-            fy = np.full_like(fx, float(fy))
+        iy0, fy = self.y_index(y)
+        iy0 = np.broadcast_to(iy0, ix0.shape)
+        iy1 = iy0 + 1
+        fy = np.broadcast_to(fy, fx.shape)
 
         # Get corner values
         w00_r = self.w_real[iy0, ix0]
@@ -156,14 +217,77 @@ class FaddeevaTable:
         w_i = (1 - fx) * (1 - fy) * w00_i + fx * (1 - fy) * w01_i + \
               (1 - fx) * fy * w10_i + fx * fy * w11_i
 
-        result = w_r + 1j * w_i
+        result = np.asarray(w_r + 1j * w_i)
 
         # Fix out-of-range with scipy
         if np.any(out_of_range):
-            z_oor = x[out_of_range] + 1j * y[out_of_range] if np.ndim(y) > 0 else x[out_of_range] + 1j * y
-            result[out_of_range] = sps.wofz(z_oor)
+            z_all = x + 1j * y
+            result[out_of_range] = sps.wofz(z_all[out_of_range])
 
         return result
+
+    def lookup_mlx_parts(self, x, y, imag=True):
+        """Re w and Im w at ``x + iy`` for one scalar ``y`` (MLX).
+
+        The shared lookup behind :meth:`lookup_mlx`,
+        :meth:`lookup_mlx_batched` and the MLX spectra generator. Inside the
+        table the value is interpolated; outside it (``|x|`` beyond the x
+        range, or ``y`` beyond the last row) it comes from the asymptotic
+        series, so nothing is held at the edge value.
+
+        Args:
+            x: Real part (MLX array, any shape)
+            y: Imaginary part (scalar float, >= 0)
+            imag: Also return the imaginary part.
+
+        Returns:
+            ``(w_r, w_i)``; ``w_i`` is None when ``imag`` is False.
+        """
+        self._ensure_mlx()
+        y = float(y)
+        if not y >= 0.0:
+            raise ValueError(f"y = gamma/(sigma*sqrt(2)) must be >= 0, got {y}")
+
+        if y > self.y_max:
+            w_r, w_i = _asymptotic_w_mlx(x, y, derivative=False)[:2]
+            return w_r, (w_i if imag else None)
+
+        iy0, fy = self.y_index(y)
+        iy0 = int(iy0)
+        fy = float(fy)
+
+        # Find x indices
+        ix = (x - self.x_min) / self.dx
+        ix0 = mx.floor(ix).astype(mx.int32)
+        ix0 = mx.clip(ix0, 0, self.nx - 2)
+        ix1 = ix0 + 1
+        fx = ix - ix0.astype(mx.float32)
+        fx = mx.clip(fx, 0.0, 1.0)
+
+        one_minus_fx = 1.0 - fx
+        one_minus_fy = 1.0 - fy
+
+        def interpolate(tab):
+            row0 = tab[iy0]  # (nx,)
+            row1 = tab[iy0 + 1]
+            return (one_minus_fx * one_minus_fy * mx.take(row0, ix0)
+                    + fx * one_minus_fy * mx.take(row0, ix1)
+                    + one_minus_fx * fy * mx.take(row1, ix0)
+                    + fx * fy * mx.take(row1, ix1))
+
+        w_r = interpolate(self._w_real_mlx)
+        w_i = interpolate(self._w_imag_mlx) if imag else None
+
+        # Beyond the x range: asymptotic series instead of the edge value.
+        # (Unconditional: asking whether any point is beyond would force an
+        # evaluation, which costs more than the four-term series.)
+        beyond = (x < self.x_min) | (x > self.x_max)
+        a_r, a_i = _asymptotic_w_mlx(x, y, derivative=False, n_terms=4)[:2]
+        w_r = mx.where(beyond, a_r, w_r)
+        if imag:
+            w_i = mx.where(beyond, a_i, w_i)
+
+        return w_r, w_i
 
     def lookup_mlx(self, x, y):
         """
@@ -181,65 +305,16 @@ class FaddeevaTable:
         if not HAS_MLX:
             raise ImportError("MLX not available")
 
-        self._ensure_mlx()
-
         # Ensure x is MLX array
         if not isinstance(x, mx.array):
             x = mx.array(x.astype(np.float32) if isinstance(x, np.ndarray) else np.array([x], dtype=np.float32))
 
-        y = float(y)
-
-        # Find y index (y is scalar for typical Voigt profile use)
-        iy = np.searchsorted(self.y_grid, y) - 1
-        iy = max(0, min(iy, self.ny - 2))
-        iy0, iy1 = iy, iy + 1
-
-        log_y = np.log(y)
-        log_y0 = np.log(self.y_grid[iy0])
-        log_y1 = np.log(self.y_grid[iy1])
-        fy = float((log_y - log_y0) / (log_y1 - log_y0 + 1e-10))
-        fy = max(0.0, min(1.0, fy))
-
-        # Find x indices
-        ix = (x - self.x_min) / self.dx
-        ix0 = mx.floor(ix).astype(mx.int32)
-        ix0 = mx.clip(ix0, 0, self.nx - 2)
-        ix1 = ix0 + 1
-        fx = ix - ix0.astype(mx.float32)
-        fx = mx.clip(fx, 0.0, 1.0)
-
-        # Get table rows for this y slice using integer index
-        # iy0 and iy1 are Python ints, so direct indexing works
-        w_r_y0 = self._w_real_mlx[int(iy0)]  # (nx,) - single row
-        w_r_y1 = self._w_real_mlx[int(iy1)]
-        w_i_y0 = self._w_imag_mlx[int(iy0)]
-        w_i_y1 = self._w_imag_mlx[int(iy1)]
-
-        # Gather values at x indices using take
-        w00_r = mx.take(w_r_y0, ix0)
-        w01_r = mx.take(w_r_y0, ix1)
-        w10_r = mx.take(w_r_y1, ix0)
-        w11_r = mx.take(w_r_y1, ix1)
-
-        w00_i = mx.take(w_i_y0, ix0)
-        w01_i = mx.take(w_i_y0, ix1)
-        w10_i = mx.take(w_i_y1, ix0)
-        w11_i = mx.take(w_i_y1, ix1)
-
-        # Bilinear interpolation
-        one_minus_fx = 1.0 - fx
-        one_minus_fy = 1.0 - fy
-
-        w_r = one_minus_fx * one_minus_fy * w00_r + fx * one_minus_fy * w01_r + \
-              one_minus_fx * fy * w10_r + fx * fy * w11_r
-        w_i = one_minus_fx * one_minus_fy * w00_i + fx * one_minus_fy * w01_i + \
-              one_minus_fx * fy * w10_i + fx * fy * w11_r
-
+        w_r, w_i = self.lookup_mlx_parts(x, y, imag=True)
         return w_r + 1j * w_i
 
     def lookup_mlx_batched(self, x, y):
         """
-        Batched lookup for multiple y values (fully vectorized for GPU).
+        Batched lookup for multiple y values (vectorized over energy and spectra).
 
         Handles 3D input: x.shape = (n_energy, n_comp, n_spectra), y.shape = (n_comp,)
         Each component has its own y value (from different sigma values).
@@ -254,99 +329,84 @@ class FaddeevaTable:
         if not HAS_MLX:
             raise ImportError("MLX not available")
 
-        self._ensure_mlx()
-
         # Ensure inputs are MLX arrays
         if not isinstance(x, mx.array):
             x = mx.array(np.asarray(x, dtype=np.float32))
 
         y = np.asarray(y, dtype=np.float32)
-        n_comp = len(y)
 
-        # Pre-compute y interpolation parameters for all components
-        iy0_list = []
-        iy1_list = []
-        fy_list = []
+        # One lookup per component; the table work is vectorized over the
+        # remaining axes (energy, and spectra when present).
+        cols = [self.lookup_mlx_parts(x[:, j], float(y[j]), imag=False)[0]
+                for j in range(len(y))]
+        return mx.stack(cols, axis=1)
 
-        for j in range(n_comp):
-            y_j = float(y[j])
-            iy = np.searchsorted(self.y_grid, y_j) - 1
-            iy = max(0, min(iy, self.ny - 2))
-            iy0_list.append(iy)
-            iy1_list.append(iy + 1)
 
-            log_y = np.log(y_j)
-            log_y0 = np.log(self.y_grid[iy])
-            log_y1 = np.log(self.y_grid[iy + 1])
-            fy = float((log_y - log_y0) / (log_y1 - log_y0 + 1e-10))
-            fy = max(0.0, min(1.0, fy))
-            fy_list.append(fy)
+def _asymptotic_w_mlx(x, y, derivative=True, n_terms=len(_ASYMPTOTIC_COEFFS)):
+    """w(z) and its derivatives at ``z = x + iy`` from the asymptotic series (MLX).
 
-        iy0_arr = np.array(iy0_list, dtype=np.int32)
-        iy1_arr = np.array(iy1_list, dtype=np.int32)
-        fy_arr = mx.array(np.array(fy_list, dtype=np.float32))
+    With ``u = 1/z``, ``t = u²`` and ``a_k = (2k-1)!!/2^k``, for ``Im z >= 0``:
 
-        # Handle 2D (shared spectra) vs 3D (per-spectrum) cases
-        input_shape = x.shape
-        if len(input_shape) == 2:
-            # (n_energy, n_comp) -> add spectra dim
-            x = mx.expand_dims(x, axis=2)
-            squeeze_output = True
-        else:
-            squeeze_output = False
+        w(z)       ~  (i/√π) u P(t),      P  = Σ_k a_k t^k
+        dw/dz      ~ -(i/√π) t · 2 P1(t), P1 = Σ_k a_(k+1) t^k
+        d(zw)/dz   ~ -(i/√π) u t G(t),    G  = 2 P2 - P1,  P2 = Σ_k a_(k+2) t^k
 
-        n_energy, _, n_spectra = x.shape
+    One polynomial, P2, is evaluated; ``P1 = a_1 + t P2`` and ``P = 1 + t P1``.
+    The derivatives are written this way because the leading terms of
+    ``dw/dz = -2zw + 2i/√π`` and of ``d(zw)/dz = w + z dw/dz`` cancel — to a
+    part in ``2|z|²`` and ``4|z|⁴`` — and here they are cancelled on paper
+    (``2 a_(k+1) = (2k+1) a_k``) instead of in float32. ``d(zw)/dz`` is what
+    the width derivative of a Voigt profile needs.
 
-        # Find x indices - shape (n_energy, n_comp, n_spectra)
-        ix = (x - self.x_min) / self.dx
-        ix0 = mx.floor(ix).astype(mx.int32)
-        ix0 = mx.clip(ix0, 0, self.nx - 2)
-        ix1 = ix0 + 1
-        fx = ix - ix0.astype(mx.float32)
-        fx = mx.clip(fx, 0.0, 1.0)
+    Used outside the table, where ``|z| > 15``. For w alone four terms
+    (``n_terms=4``) are enough there: the first omitted one is 3e-9 of the
+    leading one. The derivatives need more — G loses its leading terms, and
+    with four terms d(zw)/dz is off by 2e-4 at ``|z| = 15`` — so they are
+    taken with all seven (1e-7). On the real axis the series gives Re w = 0
+    where the true value is ``exp(-x²)``, below 1e-97 for ``|x| > 15``.
 
-        # Initialize output
-        w_r = mx.zeros_like(x)
+    ``x`` and ``y`` are MLX arrays or floats that broadcast. Elements with
+    ``|z| < 1`` are evaluated at ``|z| = 1`` instead; callers do not use them.
 
-        # Process each component (this is the remaining loop, but minimal work per iteration)
-        # The heavy lifting (table lookup) is vectorized over energy and spectra
-        for j in range(n_comp):
-            # Get table rows for this component's y value
-            # Use Python int for indexing MLX arrays
-            w_r_y0 = self._w_real_mlx[int(iy0_arr[j])]  # (nx,)
-            w_r_y1 = self._w_real_mlx[int(iy1_arr[j])]
-            fy_j = fy_arr[j]
+    Returns ``(w_r, w_i, dw_r, dw_i, dzw_r)`` — real and imaginary parts of w
+    and of dw/dz, and the real part of d(zw)/dz; the last three are None
+    unless ``derivative``.
+    """
+    coeffs = _ASYMPTOTIC_COEFFS[:n_terms]
+    r2 = mx.maximum(x * x + y * y, 1.0)
+    u_r = x / r2            # u = 1/z
+    u_i = -y / r2
+    t_r = u_r * u_r - u_i * u_i   # t = u²
+    t_i = 2.0 * u_r * u_i
 
-            # Flatten indices for this component
-            ix0_j = mx.reshape(ix0[:, j, :], (-1,))  # (n_energy * n_spectra,)
-            ix1_j = mx.reshape(ix1[:, j, :], (-1,))
-            fx_j = mx.reshape(fx[:, j, :], (-1,))
+    # P2 by Horner, then P1 = a_1 + t P2
+    p2_r = coeffs[-1] + 0.0 * t_r
+    p2_i = 0.0 * t_i
+    for a_k in coeffs[-2:1:-1]:
+        p2_r, p2_i = p2_r * t_r - p2_i * t_i + a_k, p2_r * t_i + p2_i * t_r
+    p1_r = p2_r * t_r - p2_i * t_i + coeffs[1]
+    p1_i = p2_r * t_i + p2_i * t_r
+    p_r = p1_r * t_r - p1_i * t_i + 1.0
+    p_i = p1_r * t_i + p1_i * t_r
 
-            # Gather and interpolate
-            w00_r = mx.take(w_r_y0, ix0_j)
-            w01_r = mx.take(w_r_y0, ix1_j)
-            w10_r = mx.take(w_r_y1, ix0_j)
-            w11_r = mx.take(w_r_y1, ix1_j)
+    s_r = u_r * p_r - u_i * p_i   # u · P
+    s_i = u_r * p_i + u_i * p_r
+    w_r = -s_i * INV_SQRTPI       # (i/√π)(s_r + i s_i)
+    w_i = s_r * INV_SQRTPI
+    if not derivative:
+        return w_r, w_i, None, None, None
 
-            one_minus_fx_j = 1.0 - fx_j
-            one_minus_fy_j = 1.0 - fy_j
+    d_r = t_r * p1_r - t_i * p1_i   # t · P1
+    d_i = t_r * p1_i + t_i * p1_r
+    dw_r = 2.0 * d_i * INV_SQRTPI   # -(i/√π) · 2 (d_r + i d_i)
+    dw_i = -2.0 * d_r * INV_SQRTPI
 
-            w_r_j_flat = (one_minus_fx_j * one_minus_fy_j * w00_r +
-                          fx_j * one_minus_fy_j * w01_r +
-                          one_minus_fx_j * fy_j * w10_r +
-                          fx_j * fy_j * w11_r)
-
-            # Reshape back and assign
-            w_r_j = mx.reshape(w_r_j_flat, (n_energy, n_spectra))
-
-            # Update output using array operations
-            # Since MLX doesn't support item assignment, we build the result incrementally
-            w_r = w_r.at[:, j, :].add(w_r_j)
-
-        if squeeze_output:
-            w_r = mx.squeeze(w_r, axis=2)
-
-        return w_r
+    g_r = 2.0 * p2_r - p1_r         # G
+    g_i = 2.0 * p2_i - p1_i
+    e_r = t_r * g_r - t_i * g_i     # t · G
+    e_i = t_r * g_i + t_i * g_r
+    dzw_r = (u_r * e_i + u_i * e_r) * INV_SQRTPI   # Re(-(i/√π) u t G)
+    return w_r, w_i, dw_r, dw_i, dzw_r
 
 
 # Global table instance (lazy initialization)
@@ -457,14 +517,17 @@ def voigt_with_jacobian_mlx(energy, center, sigma, gamma):
     """
     Compute Voigt profile and analytical Jacobians using MLX.
 
-    Uses numerical differentiation via table lookup
-    (faster than analytical for GPU batched computation).
+    One peak with scalar parameters; a thin wrapper over
+    :func:`voigt_exact_jacobian_perspectrum_mlx`, which holds the formulas
+    and the accuracy statement. (Until the table was extended this function
+    took central differences with a fixed 0.001 eV step on a table that
+    covered ``0.707 <= sigma/gamma <= 70.7`` only.)
 
     Args:
         energy: Energy axis (MLX array)
         center: Peak center (scalar)
-        sigma: Gaussian width (scalar)
-        gamma: Lorentzian width (scalar)
+        sigma: Gaussian width (scalar, > 0)
+        gamma: Lorentzian width (scalar, >= 0)
 
     Returns:
         V: Voigt profile (n_energy,)
@@ -475,37 +538,13 @@ def voigt_with_jacobian_mlx(energy, center, sigma, gamma):
     if not HAS_MLX:
         raise ImportError("MLX not available")
 
-    if not isinstance(energy, mx.array):
-        energy = mx.array(energy.astype(np.float32))
-
-    center = float(center)
-    sigma = float(sigma)
-    gamma = float(gamma)
-
-    # Numerical differentiation step sizes
-    eps_c = 0.001  # eV for center
-    eps_s = 0.001  # eV for sigma
-    eps_g = 0.001  # eV for gamma
-
-    # Central value
-    V = voigt_profile_mlx(energy, center, sigma, gamma)
-
-    # Center derivative
-    V_c_plus = voigt_profile_mlx(energy, center + eps_c, sigma, gamma)
-    V_c_minus = voigt_profile_mlx(energy, center - eps_c, sigma, gamma)
-    dV_dc = (V_c_plus - V_c_minus) / (2 * eps_c)
-
-    # Sigma derivative
-    V_s_plus = voigt_profile_mlx(energy, center, sigma + eps_s, gamma)
-    V_s_minus = voigt_profile_mlx(energy, center, sigma - eps_s, gamma)
-    dV_dsigma = (V_s_plus - V_s_minus) / (2 * eps_s)
-
-    # Gamma derivative
-    V_g_plus = voigt_profile_mlx(energy, center, sigma, gamma + eps_g)
-    V_g_minus = voigt_profile_mlx(energy, center, sigma, gamma - eps_g)
-    dV_dgamma = (V_g_plus - V_g_minus) / (2 * eps_g)
-
-    return V, dV_dc, dV_dsigma, dV_dgamma
+    V, dV_dc, dV_dsigma, dV_dgamma = voigt_exact_jacobian_perspectrum_mlx(
+        energy,
+        np.array([float(center)], dtype=np.float32),
+        np.array([float(sigma)], dtype=np.float32),
+        float(gamma),
+    )
+    return V[0], dV_dc[0], dV_dsigma[0], dV_dgamma[0]
 
 
 def voigt_basis_batch_mlx_vectorized(energy, centers, sigmas, gamma):
@@ -695,18 +734,27 @@ def voigt_exact_jacobian_perspectrum_mlx(energy, centers_b, sigmas_b, gamma):
     exact-Jacobian Gauss-Newton step needs after the centre/width have moved
     off the dictionary grid.
 
-    The Faddeeva real *and* imaginary parts are bilinearly interpolated from the
-    shared table; the analytic Jacobians use ``dw/dz = -2 z w + 2 i / √π``:
+    With ``z = ((E - c) + iγ) / (σ √2)``:
 
         V       = Re(w) / (σ √(2π))
-        ∂V/∂c   = Re(dw/dz · dz/dc) / (σ √(2π)),   dz/dc = -1 / (σ √2)
-        ∂V/∂σ   = Re(dw/dz · dz/dσ) / (σ √(2π)) - V / σ,   dz/dσ = -z / σ
-        ∂V/∂γ   = Re(dw/dz · dz/dγ) / (σ √(2π)),   dz/dγ = i / (σ √2)
-                = -Im(dw/dz) / (σ √2) · 1/(σ √(2π))
+        ∂V/∂c   = -Re(dw/dz) / (σ √2) · 1/(σ √(2π))
+        ∂V/∂σ   = -Re(d(zw)/dz) / σ · 1/(σ √(2π))
+        ∂V/∂γ   = -Im(dw/dz) / (σ √2) · 1/(σ √(2π))
 
-    where ``z = ((E - c) + iγ) / (σ √2)``. Accuracy matches the dictionary's own
-    grid Jacobians (≈1e-3 relative, set by the table interpolation; ``V`` itself
-    is ≈1e-9).
+    ``Re w``, ``dw/dz`` and ``Re d(zw)/dz`` are each interpolated from their
+    own table (built in float64), and outside the tables — ``|E - c| > 21 σ``
+    or ``γ > 23 σ`` — each comes from its own asymptotic series. They are not
+    derived from ``w`` at run time: ``dw/dz = -2zw + 2i/√π`` and
+    ``d(zw)/dz = w + z dw/dz`` cancel their leading terms, which float32
+    cannot afford away from the peak.
+
+    Validity and accuracy. ``σ > 0`` and ``γ >= 0`` (a negative γ raises).
+    Against ``scipy.special.wofz`` over ``0.02 <= σ <= 2`` eV,
+    ``0 <= γ <= 3`` eV and a ±40 eV window, each output is within 4e-4 of
+    its own largest value — the bilinear interpolation at ``dx = 0.02`` sets
+    this — and outside the tables within 2e-5 of the local size of the
+    quantity. Everything is float32: ``E - c`` is formed in float32, so at
+    an absolute energy of 1000 eV the centre is resolved to about 6e-5 eV.
 
     Args:
         energy: Energy axis (n_energy,) — MLX or numpy.
@@ -741,11 +789,10 @@ def voigt_exact_jacobian_perspectrum_mlx(energy, centers_b, sigmas_b, gamma):
     else:
         gamma_arr = mx.array(np.asarray(gamma, dtype=np.float32))
     nx = table.nx
-    ny = table.ny
     dx = float(table.dx)
     x_min = float(table.x_min)
     wr_tab = table._w_real_mlx          # (ny, nx)
-    wi_tab = table._w_imag_mlx
+    dwr_tab, dwi_tab, dzw_tab = table._ensure_deriv_mlx()
 
     s = sigmas_b[:, None]               # (batch, 1)
     c = centers_b[:, None]
@@ -756,54 +803,61 @@ def voigt_exact_jacobian_perspectrum_mlx(energy, centers_b, sigmas_b, gamma):
     ix = (xval - x_min) / dx
     ix0 = mx.clip(mx.floor(ix).astype(mx.int32), 0, nx - 2)
     fx = mx.clip(ix - ix0.astype(mx.float32), 0.0, 1.0)
-    ix1 = ix0 + 1
 
-    # y bilinear indices/weights (per spectrum; log-spaced grid) computed on CPU
+    # y bilinear indices/weights (per spectrum) computed on CPU
     yv = np.asarray(yval).astype(np.float64)
-    yv_clip = np.clip(yv, table.y_min, table.y_max)
-    iy = np.clip(np.searchsorted(table.y_grid, yv_clip) - 1, 0, ny - 2)
-    log_y = np.log(yv_clip)
-    log_y0 = np.log(table.y_grid[iy])
-    log_y1 = np.log(table.y_grid[iy + 1])
-    fy = np.clip((log_y - log_y0) / (log_y1 - log_y0 + 1e-10), 0.0, 1.0)
-    iy0 = mx.array(iy.astype(np.int32))
-    iy1 = mx.array((iy + 1).astype(np.int32))
+    if not np.all(yv >= 0.0):
+        raise ValueError("gamma/(sigma*sqrt(2)) must be >= 0 for every spectrum")
+    iy, fy = table.y_index(yv)
+    row0 = mx.array((iy * nx).astype(np.int32))[:, None]   # offset of row iy0
     fy_mx = mx.array(fy.astype(np.float32))[:, None]   # (batch, 1)
 
-    # Per-spectrum table rows, then gather along the x axis (per element)
-    row_r0 = mx.take(wr_tab, iy0, axis=0)   # (batch, nx)
-    row_r1 = mx.take(wr_tab, iy1, axis=0)
-    row_i0 = mx.take(wi_tab, iy0, axis=0)
-    row_i1 = mx.take(wi_tab, iy1, axis=0)
-
-    wr00 = mx.take_along_axis(row_r0, ix0, axis=1)
-    wr01 = mx.take_along_axis(row_r0, ix1, axis=1)
-    wr10 = mx.take_along_axis(row_r1, ix0, axis=1)
-    wr11 = mx.take_along_axis(row_r1, ix1, axis=1)
-    wi00 = mx.take_along_axis(row_i0, ix0, axis=1)
-    wi01 = mx.take_along_axis(row_i0, ix1, axis=1)
-    wi10 = mx.take_along_axis(row_i1, ix0, axis=1)
-    wi11 = mx.take_along_axis(row_i1, ix1, axis=1)
-
     omfx = 1.0 - fx
-    omfy = 1.0 - fy_mx
-    wr = omfx * omfy * wr00 + fx * omfy * wr01 + omfx * fy_mx * wr10 + fx * fy_mx * wr11
-    wi = omfx * omfy * wi00 + fx * omfy * wi01 + omfx * fy_mx * wi10 + fx * fy_mx * wi11
+    w00 = omfx * (1.0 - fy_mx)
+    w01 = fx * (1.0 - fy_mx)
+    w10 = omfx * fy_mx
+    w11 = fx * fy_mx
+
+    # Positions of the four corners in the flattened (ny * nx) tables
+    i00 = row0 + ix0
+    i01 = i00 + 1
+    i10 = i00 + nx
+    i11 = i10 + 1
+
+    def interpolate(tab):
+        flat = mx.reshape(tab, (-1,))
+        return (w00 * mx.take(flat, i00) + w01 * mx.take(flat, i01)
+                + w10 * mx.take(flat, i10) + w11 * mx.take(flat, i11))
+
+    wr = interpolate(wr_tab)
+    re_dwdz = interpolate(dwr_tab)      # Re dw/dz
+    im_dwdz = interpolate(dwi_tab)      # Im dw/dz
+    re_dzw = interpolate(dzw_tab)       # Re d(zw)/dz
+
+    # Outside the table (|z| > 15) there is nothing to interpolate: w and its
+    # derivatives come from the asymptotic series. Whether any point is out
+    # there is decided on the CPU from the ends of the energy axis.
+    yb = yval[:, None]
+    e_np = np.asarray(energy)
+    x_np = np.asarray(xval[:, [int(e_np.argmin()), int(e_np.argmax())]])
+    if (x_np.min() < table.x_min or x_np.max() > table.x_max
+            or yv.max() > table.y_max):
+        outside = table.outside(xval, yb)
+        a_r, _, ad_r, ad_i, a_dzw = _asymptotic_w_mlx(xval, yb)
+        wr = mx.where(outside, a_r, wr)
+        re_dwdz = mx.where(outside, ad_r, re_dwdz)
+        im_dwdz = mx.where(outside, ad_i, im_dwdz)
+        re_dzw = mx.where(outside, a_dzw, re_dzw)
 
     inv = 1.0 / (s * SQRT2PI)
     Phi = wr * inv
-
-    # dw/dz = -2 z w + 2i/√π, with z = xval + i·yval
-    yb = yval[:, None]
-    re_dwdz = -2.0 * (xval * wr - yb * wi)
-    im_dwdz = -2.0 * (xval * wi + yb * wr) + 2.0 / SQRTPI
 
     # ∂V/∂c = Re(dw/dz · dz/dc) / (σ√2π), dz/dc = -1/(σ√2)
     Jc = re_dwdz * (-1.0 / (s * SQRT2)) * inv
 
     # ∂V/∂σ = Re(dw/dz · dz/dσ)/(σ√2π) - V/σ, dz/dσ = -z/σ = -(xval + i yb)/σ
-    re_dwdz_dzds = (re_dwdz * (-xval / s)) - (im_dwdz * (-yb / s))
-    Js = re_dwdz_dzds * inv - Phi / s
+    #       = -Re(d(zw)/dz) / σ · 1/(σ√2π)
+    Js = -re_dzw * inv / s
 
     # ∂V/∂γ = Re(dw/dz · dz/dγ)/(σ√2π), dz/dγ = i/(σ√2)
     #       = Re((re_dwdz + i·im_dwdz) · i/(σ√2)) · inv = -im_dwdz/(σ√2) · inv

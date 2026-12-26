@@ -10,6 +10,52 @@ archived on Zenodo for a citable DOI.
 
 ### Fixed
 
+- **The MLX Voigt kernels no longer hold the Faddeeva function at the
+  edge of its table.** The table covered `|E − c| ≤ 21σ` and
+  `0.707 ≤ σ/γ ≤ 70.7`; outside it the MLX lookups returned the edge
+  value without a warning, and
+  `voigt_exact_jacobian_perspectrum_mlx` then formed derivatives whose
+  terms no longer cancelled (at σ = γ = 0.3 eV, 10 eV from the centre:
+  ∂V/∂σ = 1.2 where the value is 1.7e-5). Affected: the multipeak
+  solver with `newton_exact=True`, the MLX Stage 2 refiner, the GVRT
+  exact generator, `SpectraGeneratorMLX`, `voigt_profile_mlx` and
+  `voigt_basis_mlx`. The table now starts at γ = 0 and reaches
+  γ ≈ 23σ, the derivatives have tables of their own, and beyond the
+  tables the asymptotic series of w(z) is used. Checked against
+  `scipy.special.wofz` on MLX 0.31.2 (Apple Silicon): profile and
+  derivatives within 4e-4 of their largest value for
+  0.02 ≤ σ ≤ 2 eV, 0 ≤ γ ≤ 3 eV over ±40 eV. Inside the old table the
+  profile is unchanged (1e-7) and the analytic derivatives move by up to
+  1e-3 of their largest value. Where a window leaves the table the
+  analytic kernel is slower (about 0.6× on one machine; inside the table
+  it is not slower). The NumPy paths call `wofz` and were not affected.
+  ([#85](https://github.com/stoyoda0012-cyber/toyomacro/issues/85))
+- **The MLX Stage 2 refiner fitted two or more spectra at once
+  wrongly.** `FaddeevaTable.lookup_mlx_batched` assembled its result
+  with an indexed add that, on MLX 0.31.2, put values in the wrong
+  spectra; `voigt_basis_batch_mlx_vectorized` and
+  `voigt_basis_with_gradient_mlx` were right for one spectrum only. On a
+  noise-free two-peak spectrum fitted four at a time, the areas came
+  back negative and a hundred times too large. Other MLX versions were
+  not checked. This is the path `HybridPipeline` takes for spectra it
+  flags as anomalous when `enable_stage2` and `use_mlx_stage2` are left
+  at their defaults on a machine with MLX; `FastVoigtFitter` and the
+  examples disable Stage 2.
+- **`voigt_with_jacobian_mlx` returns analytic derivatives**, as its
+  name and summary said. It took central differences with a 0.001 eV
+  step on the old table: the width derivatives were not usable for
+  σ/γ < 0.71, and `sigma - 0.001` was evaluated unguarded.
+  ([#2](https://github.com/stoyoda0012-cyber/toyomacro/issues/2))
+- **`FaddeevaTable.lookup_mlx` returned a wrong imaginary part**: one
+  corner of the interpolation read the real-part table (error up to
+  0.56 at y = 0.1). Nothing in the package used it.
+
+### Changed
+
+- `FaddeevaTable`: `y_min` is now 0 and `y_max` about 16; `y_grid` has a
+  row at 0 and 390 rows in all (was 100), and three derivative tables
+  are stored. A negative γ now raises `ValueError` in the MLX lookups.
+
 - **An in-place streaming fit of a compressed file no longer leaves the
   earlier fit beside the new one** (`write_mode="inplace"`, in both
   `StreamingFitparaWriter` classes). The file kept its old

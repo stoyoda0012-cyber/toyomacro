@@ -91,42 +91,7 @@ class SpectraGeneratorMLX:
         x = (energy - center) / (sigma * SQRT2)
         y = gamma / (sigma * SQRT2)
 
-        # Find y index (y is scalar)
-        iy = np.searchsorted(table.y_grid, y) - 1
-        iy = max(0, min(iy, table.ny - 2))
-        iy0, iy1 = int(iy), int(iy + 1)
-
-        log_y = np.log(y)
-        log_y0 = np.log(table.y_grid[iy0])
-        log_y1 = np.log(table.y_grid[iy1])
-        fy = float((log_y - log_y0) / (log_y1 - log_y0 + 1e-10))
-        fy = max(0.0, min(1.0, fy))
-
-        # Get table rows
-        w_r_y0 = table._w_real_mlx[iy0]
-        w_r_y1 = table._w_real_mlx[iy1]
-
-        # Compute x indices
-        ix = (x - table.x_min) / table.dx
-        ix0 = mx.floor(ix).astype(mx.int32)
-        ix0 = mx.clip(ix0, 0, table.nx - 2)
-        ix1 = ix0 + 1
-        fx = ix - ix0.astype(mx.float32)
-        fx = mx.clip(fx, 0.0, 1.0)
-
-        # Gather and interpolate
-        w00_r = mx.take(w_r_y0, ix0)
-        w01_r = mx.take(w_r_y0, ix1)
-        w10_r = mx.take(w_r_y1, ix0)
-        w11_r = mx.take(w_r_y1, ix1)
-
-        one_minus_fx = 1.0 - fx
-        one_minus_fy = 1.0 - fy
-
-        w_r = (one_minus_fx * one_minus_fy * w00_r +
-               fx * one_minus_fy * w01_r +
-               one_minus_fx * fy * w10_r +
-               fx * fy * w11_r)
+        w_r, _ = table.lookup_mlx_parts(x, y, imag=False)
 
         # Voigt profile
         profile = w_r / (sigma * SQRT2PI)

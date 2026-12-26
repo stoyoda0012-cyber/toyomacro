@@ -1,12 +1,12 @@
 # Test inventory
 
-This suite has **3,080 automated tests** across **109 files**, in two
+This suite has **3,159 automated tests** across **110 files**, in two
 locations:
 
 | Location | Scope | Files | Tests |
 |---|---|--:|--:|
 | `tests/` | Library body — lineshapes, backgrounds, templates, I/O, quantification, meta | 71 | 1,917 |
-| `src/toyomacro/voigtfit/tests/` | VoigtFit engine — solvers, encoders, information theory | 38 | 1,163 |
+| `src/toyomacro/voigtfit/tests/` | VoigtFit engine — solvers, encoders, information theory | 39 | 1,242 |
 
 Every test here runs on a plain `pip install` (no GUI or instrument
 data required). Counts below come from `pytest --collect-only` on an
@@ -21,7 +21,7 @@ values to copy in, when one of them drifts.
 Tests fall into two purposes. The distinction matters when deciding
 what to run:
 
-- **Contract / regression** (2,648 tests, 86%) — guarantee the library
+- **Contract / regression** (2,727 tests, 86%) — guarantee the library
   behaves correctly: lineshape math, background algorithms, solver
   routing, file readers, template conversion, and the reference-data
   tables. Fast, deterministic.
@@ -49,7 +49,7 @@ pytest -k "not gvrt and not si2p and not encoder and not roundtrip and not multi
 Twelve of the tests counted on this page assert a wall-clock rate or an
 elapsed time, so they fail on hardware slower than the machine their
 thresholds were set on rather than on a defect. They carry the `perf`
-marker; `pytest -m "not perf"` drops them and leaves 3,068. Marking
+marker; `pytest -m "not perf"` drops them and leaves 3,147. Marking
 changes nothing about what is collected, so every count here still
 holds.
 
@@ -203,11 +203,12 @@ and the bytes are checked everywhere.
 |--:|---|---|
 | 38 | `test_mcp_server.py` | MCP server tools (direct call, no transport), including the spin-orbit reference entry of `lookup_binding_energy`, unit-status pass-through, the refusal of hν ≤ BE as a JSON error, and the startup preload of what they import |
 
-## VoigtFit engine — `src/toyomacro/voigtfit/tests/` (1,163)
+## VoigtFit engine — `src/toyomacro/voigtfit/tests/` (1,242)
 
-### Solvers & fitting core (296)
+### Solvers & fitting core (375)
 | Tests | File | Guards |
 |--:|---|---|
+| 79 | `test_faddeeva_mlx_domain.py` | MLX Faddeeva lookups against `wofz` inside and outside the table: profile, analytic derivatives, the asymptotic series, the batched basis with several spectra, Stage 2 areas (the table grid runs without MLX) |
 | 68 | `test_dictionary_solver.py` | δE / δE×δσ dictionary solver (single & two-peak) |
 | 65 | `test_multipeak_solver.py` | Alternating-projection multipeak (2 / 3 / N components) |
 | 35 | `test_gp_compact.py` | Compact Golub-Pereyra Hessian against the explicit form |
