@@ -18,8 +18,10 @@ def test_the_mcp_extra_stays_below_mcp_2():
     import tomllib
     from pathlib import Path
 
-    pyproject = tomllib.loads(
-        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    # Bytes, not text: the file holds non-ASCII comments, and a bare
+    # read_text() decodes them with the host's locale (cp932 fails).
+    with open(Path(__file__).resolve().parents[1] / "pyproject.toml", "rb") as fh:
+        pyproject = tomllib.load(fh)
     (requirement,) = pyproject["project"]["optional-dependencies"]["mcp"]
     assert requirement.replace(" ", "") == "mcp>=1.2,<2"
 
