@@ -123,6 +123,42 @@ def test_the_equal_pairs_are_the_recorded_ones():
     assert not any(e in NP_FM for els in equal.values() for e in els)
 
 
+def test_the_equal_pairs_are_the_listed_elements_and_the_rest_is_yeh_lindau():
+    """The 59 equal pairs of H-U by element, and every value of Np-Lr that
+    was not replaced equal to the energy the bundled Yeh-Lindau table
+    stores with the line of the same subshell (it has no j)."""
+    elements = json.loads(TABLE.read_text(encoding="utf-8"))["elements"]
+    equal = {}
+    for el, v in elements.items():
+        if v["Z"] <= 92:
+            for nl, lo, hi in _doublets(v["orbitals"]):
+                if v["orbitals"][lo] == v["orbitals"][hi]:
+                    equal.setdefault(nl, []).append(el)
+    assert equal == {
+        "2p": ["Ne", "Na", "Mg", "Al"],
+        "3p": ["Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co"],
+        "3d": ["Zn", "Ga", "As"],
+        "4p": ["Kr", "Cd", "In", "Sn", "Sb", "Te", "I", "Pm"],
+        "4d": ["Pr", "Nd", "Pm", "Sm", "Tb", "Dy", "Ho", "Er", "Tm"],
+        "4f": ["Pr", "Nd", "Sm", "Gd", "Po", "At", "Rn", "Fr", "Ra", "Ac"],
+        "5p": ["Pr", "Nd", "Sm", "Eu", "Dy", "Pa"],
+        "5d": ["Po", "At", "Rn", "Fr", "Ra", "Ac", "Pa"],
+        "6p": ["Fr", "Ra"],
+    }
+    yeh_lindau = json.loads((CACHE / "cross_section.json").read_text(encoding="utf-8"))["data"]
+    kept = 0
+    for el, v in elements.items():
+        if v["Z"] < 93:
+            continue
+        for label, value in v["orbitals"].items():
+            if label not in v.get("sources", {}):
+                assert value == yeh_lindau[el][label[:2]]["binding_energy"], (el, label)
+                kept += 1
+    assert kept == 94
+    # left by choice: the 2019 paper prints Np 4s at 1500.1 eV
+    assert BindingEnergy.lookup("Np", "4s") == 1171.7
+
+
 def test_np_fm_thresholds_follow_the_replaced_values():
     """Np 4p at Mg K-alpha (1253.6 eV): 4p3/2 (1086.0) is open, 4p1/2
     (1327.7) is closed, so the bare label is 4p3/2 alone. Cf 4p3/2 is at
@@ -136,3 +172,7 @@ def test_np_fm_thresholds_follow_the_replaced_values():
     assert r.status == "tabulated" and r.value > 0
     cf = CrossSection.lookup_with_status("Cf", "4p", 1253.6, "yeh_lindau")
     assert (cf.value, cf.status) == (0.0, "below_threshold")
+    # printed Scofield cells against the replaced values
+    assert CrossSection.lookup_with_status("Np", "4p3/2", 1078.3, "scofield").status == "below_threshold"
+    assert CrossSection.lookup_with_status("Es", "4d3/2", 1031.1, "scofield").status == "below_threshold"
+    assert CrossSection.lookup_with_status("Es", "4d5/2", 1000.0, "scofield").status == "tabulated"

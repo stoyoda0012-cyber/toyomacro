@@ -99,31 +99,39 @@ archived on Zenodo for a citable DOI.
 
 - **`binding_energy.json`: the 48 spin-orbit doublets of Np–Fm (4p, 4d,
   4f, 5p, 5d, 6p; 96 values) now hold the binding energies the 2018 and
-  2019 Trzhaskovskaya tables print.** Those rows, whose source is not
-  recorded, stored one value for both members, and not a value between
-  them: Np 4f was 460.4 eV for both where the paper prints 403.4 and
-  414.3, Np 4p 1042.1 eV where it prints 1086.0 and 1327.7; 62 of the 96
-  were more than 5 % from the printed value. `BindingEnergy.lookup`,
-  `from_string`, `get_spin_orbit_split` (no longer 0.0 for these 48) and
-  the MCP `lookup_binding_energy` change for those labels, and so does
-  the ionization threshold `CrossSection` uses for Np–Fm: no cross
-  section that was a number is a different number, but at photon
-  energies between the old and new values a line changes between
-  `below_threshold` and open (Np 4p at Mg Kα had no value; it is now
-  4p3/2 alone, 4p1/2 being closed at 1327.7 eV; the Yeh–Lindau cell for
-  Cf 4p at Mg Kα is now withheld, threshold 1291.5 eV, and so are the
-  first Scofield 4d3/2 cells of Es and Fm, 1.3 and 1.8 eV below the new
-  values). `get_spin_orbit_intensity_ratio` now reads the two cells of
-  its near-edge test as the table prints them rather than through the
+  2019 Trzhaskovskaya tables print.** The rows of Np–Lr were the
+  energies of the bundled Yeh–Lindau table, which has no j: one value
+  for both members, and not a value between them (Np 4f 460.4 eV for
+  both where the paper prints 403.4 and 414.3; Np 4p 1042.1 eV where it
+  prints 1086.0 and 1327.7; 62 of the 96 more than 5 % from the printed
+  value). What changes, for Np–Fm only:
+  - `BindingEnergy.lookup`, `from_string`, `get_spin_orbit_split` (no
+    longer 0.0 for these 48) and MCP `lookup_binding_energy`;
+  - MCP `calculate_sensitivity`: kinetic energy, IMFP and sensitivity
+    follow the binding energy (Np 4p at Al Kα on Scofield, 0.167 to
+    0.155; much more near a threshold);
+  - the ionization threshold `CrossSection` uses. With default
+    arguments no cross section that was a number is a different
+    number, but a line changes between `below_threshold` and open at
+    photon energies between the old and new values (Np 4p at Mg Kα had
+    no value; it is now 4p3/2 alone, 4p1/2 being closed at 1327.7 eV),
+    and with `extrapolate_below=True` a bare-label sum changes with the
+    component that closed. Printed cells now withheld: on Scofield the
+    first 4p3/2 cell of each of the eight elements and the first 4d3/2
+    cell of Es and Fm (1.3 to 13.0 eV below the new values), while Es
+    4d5/2 at 1000 eV comes back; on Yeh–Lindau, Cf 4p at Mg Kα.
+  `get_spin_orbit_intensity_ratio` now reads the two cells of its
+  near-edge test as the table prints them rather than through the
   threshold, so Es and Fm 4d stay `not_resolved_by_grid` in their first
-  intervals; over every Scofield doublet this changes no other result.
-  No other element changes, and `spin_orbit.json` is unchanged. What the papers' binding
-  energies are (measured or calculated, atom or solid) is not
-  established, and no measured value was compared: against the
-  2001/2002 Trzhaskovskaya energies 74 of the 96 moved closer and 21,
-  all shallow 5p3/2, 5d3/2 and 6p3/2, moved away. Each element's
-  `sources` entry in the file names the table per label. Details:
-  `docs/DATA_SOURCES.md`, *The rows of Np–Lr and the equal pairs*.
+  interval; over every doublet of the three tables this changes no
+  result of another element. `spin_orbit.json` is unchanged. The papers
+  head their binding-energy column "experimental" and take it from a
+  compilation not read here; no measurement was read for this change.
+  Against the binding energies of the 2001/2002 Trzhaskovskaya tables,
+  74 of the 96 moved closer and 21, all shallow 5p3/2, 5d3/2 and 6p3/2,
+  moved away. Each element's `sources` entry in the file names the
+  table per label. Details: `docs/DATA_SOURCES.md`, *The rows of Np–Lr
+  and the equal pairs*.
 
 - `FaddeevaTable`: `y_min` is now 0 and `y_max` about 16; `y_grid` has a
   row at 0 and 390 rows in all (was 100), and three derivative tables
@@ -145,14 +153,20 @@ archived on Zenodo for a citable DOI.
   table in the first intervals above a d edge of a heavy element. It
   has been so since the table was added; only the ratio is fixed here.
 - **`binding_energy.json`: the rows of Md, No and Lr, and the s, 5f and
-  6d levels of Np–Fm, are of unrecorded source and unchanged.** Md–Lr
-  still store one value for both members of every doublet (18 pairs),
-  and no bundled table covers them. For Np–Fm the stored 4s (Np: 1171.7
-  eV; the 2019 paper prints 1500.1) now lies below the replaced 4p1/2
-  (1327.7), so `CrossSection` opens 4s at a lower photon energy than
-  4p1/2. The other 59 equal pairs are levels the table's source does
-  not resolve at 1 eV; a 0.0 from `get_spin_orbit_split` there means
-  "one value stored".
+  6d levels of Np–Fm, are still the energies of the Yeh–Lindau table.**
+  They are not measurements and carry no j: Md–Lr store one value for
+  both members of every doublet (18 pairs), and no other bundled table
+  covers those elements. The s levels of Np–Fm were left as they were
+  although the 2018/2019 papers print them (Np 4s 1500.1 eV, stored
+  1171.7), so the stored 4s now lies below the replaced 4p1/2 and the
+  stored 5s below 5p1/2, and `CrossSection` opens those s lines at a
+  lower photon energy than the p1/2 line. The other 59 equal pairs are
+  in the rows that follow the X-ray Data Booklet; a 0.0 from
+  `get_spin_orbit_split` there means "one value stored".
+- **Some replaced Np–Fm values are irregular as printed.** Np 5p1/2 =
+  283.4 eV lies above Pu 5p1/2 = 282.5 (the 2002 paper prints 274 for
+  Np), Cm and Bk 5d3/2 are both 130.4, and 6p3/2 does not rise with Z.
+  They are copied as the 2018 paper prints them and were not resolved.
 
 ## [0.8.1] - 2026-12-26
 
