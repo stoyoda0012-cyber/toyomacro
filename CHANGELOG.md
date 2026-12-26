@@ -10,6 +10,9 @@ archived on Zenodo for a citable DOI.
 
 ## [0.8.1] - 2026-12-26
 
+Archived on Zenodo:
+[10.5281/zenodo.25645278](https://doi.org/10.5281/zenodo.25645278).
+
 ### Changed
 
 - **MCP `lookup_binding_energy` no longer gives a `provisional`
