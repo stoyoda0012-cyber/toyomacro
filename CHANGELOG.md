@@ -37,6 +37,9 @@ archived on Zenodo for a citable DOI.
 
 ## [0.8.0] - 2026-12-26
 
+Archived on Zenodo:
+[10.5281/zenodo.25643247](https://doi.org/10.5281/zenodo.25643247).
+
 ### Added
 
 - **Reader for Scienta Omicron PEAK HDF5 spectrum files
