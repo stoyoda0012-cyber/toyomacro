@@ -8,6 +8,8 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-27
+
 ### Fixed
 
 - **The MLX Voigt kernels no longer hold the Faddeeva function at the
@@ -3181,7 +3183,8 @@ still listed under "Unreleased"; they are moved here unedited.
   (PXT/VAMAS/NPL/two-column text).
 - Runnable examples, MCP server, CI on Linux/macOS × Python 3.11/3.12.
 
-[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/stoyoda0012-cyber/toyomacro/compare/v0.6.0...v0.7.0
