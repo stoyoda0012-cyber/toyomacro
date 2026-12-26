@@ -193,8 +193,10 @@ class BindingEnergy:
         a chemical state.
 
         **How far to trust it.** Each energy is printed to 0.1 eV, so the
-        difference can be 0.1 eV off from rounding alone. That is enough
-        to show or assign a doublet partner. It is not enough to fix a
+        difference can be 0.1 eV off from rounding alone. As far as
+        rounding goes, that is enough to show or assign a doublet
+        partner; whether the value itself is right is what the state
+        says. It is not enough to fix a
         splitting in a fit, and the fitters do not read this reference:
         ``toyomacro.core.xps_database.get_so_info`` keeps its own values.
         Those differ from ``provisional`` entries by up to 0.15 eV (Ge 3d:

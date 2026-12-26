@@ -39,14 +39,16 @@ def lookup_binding_energy(element: str, orbital: str) -> str:
     The binding energy is the elemental table (mostly integer eV). The
     spin-orbit splitting is the spin-orbit reference
     (BindingEnergy.get_spin_orbit): the difference of two tabulated
-    binding energies each printed to 0.1 eV, for showing or assigning a
-    doublet partner. It is approximate, not a measurement of the sample,
-    and not the value the fitters hold a doublet at.
+    binding energies each printed to 0.1 eV. It is an unverified table
+    difference, not a measurement of the sample, and not the value the
+    fitters hold a doublet at.
     `spin_orbit_split_eV` is given only when the state is "adopted",
     that is, checked against an independent measurement. No entry is
     yet, so it is null for every level. A "provisional" value agreed
-    with another bundled table only, often an integer-eV one, and can
-    be about 1 eV off; it is not given here. The `spin_orbit` object
+    with another bundled value only: for most an integer-eV table,
+    against which a splitting about 1 eV off passes, for the rest the
+    fitters' in-code value, which has no recorded source. It is not
+    given here. The `spin_orbit` object
     always carries the raw, unverified
     BE(j-) - BE(j+) where the reference has one (negative ones with
     their sign), the source table, state and reason. There, 0.0 with

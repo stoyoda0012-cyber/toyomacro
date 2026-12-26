@@ -530,13 +530,13 @@ in the 2018 table, then the 2019 table.
   least one other bundled value supports their difference and none
   disagrees, with the limits under *Not established* above. The entry's
   reason names the values it agreed with.
-- **`provisional` is consistency between bundled tables, not
+- **`provisional` is consistency between bundled values, not
   verification.** 226 of the 259 are supported by integer-table values
   only. The 1.1 eV tolerance has to be that wide for values rounded to
   1 eV, and it lets a splitting about 1 eV off pass: Bi 5d is 2.1 (24.4
   and 26.5 printed) against 3 in `binding_energy.json` and 2 in the
   2001/2002 table; As 3p is 5.9 against 5 and 6; Br 3p is 7.8 against 7
-  and 8. For 45 of the 226 a supporting value lies 0.75 eV or more
+  and 8. For 45 of the 226 a supporting value lies 0.8 eV or more
   from the reference value. The MCP tool therefore gives no
   `provisional` value as its `spin_orbit_split_eV`.
 - `not_covered`: the Trzhaskovskaya tables print one member only (41

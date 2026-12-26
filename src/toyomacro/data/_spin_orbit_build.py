@@ -40,9 +40,10 @@ Other values a positive splitting is compared with:
 
 No rule adopts a value: ``adopted`` is assigned by hand, to nothing yet,
 and only after a check against an independent measurement. ``provisional``
-is agreement between bundled tables. Against the integer tables that is a
+is agreement between bundled values. Against the integer tables that is a
 coarse check (226 of the 259 have no other support), and a splitting about
-1 eV off passes it.
+1 eV off passes it. The other 33 agreed with, or also with, the in-code
+value, which has no recorded source.
 """
 
 from __future__ import annotations
@@ -108,9 +109,10 @@ META = {
             "both binding energies are those of the source table, and at "
             "least one other bundled value agrees with the splitting, within "
             "a tolerance smaller than the splitting, while none disagrees. "
-            "This is consistency between bundled tables, not a check against "
+            "This is consistency between bundled values, not a check against "
             "a measurement: the tolerance against an integer-eV table is 1.1 "
-            "eV, so a splitting about 1 eV off can pass. Each energy is "
+            "eV, so a splitting about 1 eV off can pass, and the in-code "
+            "value some entries agreed with has no recorded source. Each energy is "
             "printed to 0.1 eV, and whether the compiled energies are "
             "free-atom or solid-state values is not established"
         ),
