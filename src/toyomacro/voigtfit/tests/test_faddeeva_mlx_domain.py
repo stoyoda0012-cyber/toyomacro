@@ -145,6 +145,18 @@ class TestLookup:
             assert np.abs(np.array(mx.imag(w)) - ref.imag).max() < 1.5e-4
             assert np.abs(np.array(mx.real(w)) - ref.real).max() < 1.5e-4
 
+    def test_the_series_is_skipped_when_no_point_needs_it(self):
+        import mlx.core as mx
+
+        table = F.get_faddeeva_table()
+        assert not table.beyond_x(mx.array([-15.0, 0.0, 15.0]))
+        assert table.beyond_x(mx.array([0.0, 15.01]))
+        assert table.beyond_x(mx.array([0.0, float("nan")]))
+        x = mx.array(np.linspace(-20, 20, 401).astype(np.float32))
+        told, _ = table.lookup_mlx_parts(x, 0.2, beyond_x=True)
+        found, _ = table.lookup_mlx_parts(x, 0.2)
+        assert np.array_equal(np.array(told), np.array(found))
+
     def test_negative_y_is_refused(self):
         import mlx.core as mx
 
@@ -208,7 +220,7 @@ class TestProfileAndJacobians:
         ref = reference(self.ENERGY, 0.0, sigma, gamma)
         # Each quantity against its own largest value. The profile and the
         # derivatives are interpolated from tables with dx = 0.02; the worst
-        # case of this list is about 5e-4.
+        # case of this list is about 3e-4.
         for name, got, want in zip(("V", "dV/dc", "dV/dsigma", "dV/dgamma"), out, ref):
             if np.abs(want).max() == 0.0:
                 assert np.abs(got).max() == 0.0, name
@@ -252,10 +264,21 @@ class TestProfileAndJacobians:
             ref = reference(energy, centers[b], sigmas[b], gammas[b])
             np.testing.assert_allclose(out[0][b], ref[0], rtol=1e-3, atol=1e-30)
 
-    def test_negative_gamma_is_refused(self):
-        with pytest.raises(ValueError, match=">= 0"):
-            F.voigt_exact_jacobian_perspectrum_mlx(
-                self.ENERGY, np.array([0.0]), np.array([0.3]), -0.1)
+    def test_one_bad_spectrum_does_not_stop_the_batch(self):
+        """NaN for the spectra whose parameters are not usable, the others
+        untouched; a negative gamma is evaluated at gamma = 0."""
+        energy = np.linspace(-5.0, 5.0, 201)
+        centers = np.zeros(6)
+        sigmas = np.array([0.3, np.nan, 0.0, -0.2, 0.3, 0.3])
+        gammas = np.array([0.1, 0.1, 0.1, 0.1, np.nan, -0.05])
+        out = [np.array(a) for a in F.voigt_exact_jacobian_perspectrum_mlx(
+            energy, centers, sigmas, gammas)]
+        good = reference(energy, 0.0, 0.3, 0.1)
+        at_zero = reference(energy, 0.0, 0.3, 0.0)
+        for got, want, want0 in zip(out, good, at_zero):
+            assert np.abs(got[0] - want).max() < 2e-3 * np.abs(want).max()
+            assert np.isnan(got[1:5]).all()
+            assert np.abs(got[5] - want0).max() < 2e-3 * np.abs(want0).max()
 
     @pytest.mark.parametrize("sigma, gamma", [(0.8, 0.25), (0.2, 0.4), (0.05, 1.0)])
     def test_voigt_with_jacobian_mlx_is_the_analytic_form(self, sigma, gamma):
@@ -292,8 +315,9 @@ class TestProfilesThroughEveryEntryPoint:
 
     @pytest.mark.parametrize("n_spectra", [1, 2, 7])
     def test_batched_basis_with_more_than_one_spectrum(self, n_spectra):
-        """With two or more spectra the basis came out with the spectra
-        mixed up (MLX 0.31.2): the lookup wrote through ``.at[...].add``."""
+        """With an even number of spectra the basis came out with the spectra
+        mixed up (MLX 0.31.2): the lookup wrote through ``.at[...].add``.
+        Odd numbers were right, so 2 is the case that pins it."""
         rng = np.random.default_rng(0)
         centers = rng.uniform(-1, 1, (3, n_spectra)).astype(np.float32)
         sigmas = np.array([0.1, 0.6, 0.9], dtype=np.float32)
@@ -351,3 +375,50 @@ class TestStage2Areas:
         np.testing.assert_allclose(result.amplitudes[0], 1000.0, rtol=5e-3)
         np.testing.assert_allclose(result.amplitudes[1], 600.0, rtol=5e-3)
         np.testing.assert_allclose(result.centers[0], 100 + shifts, atol=5e-3)
+
+
+@needs_mlx
+class TestSolverKeepsTheBatch:
+    """`newton_exact=True` in the multipeak solver hands the analytic kernel
+    whatever the iteration produced. One unusable spectrum must not stop the
+    other spectra of the batch."""
+
+    @staticmethod
+    def _problem(n, gamma, gamma_jitter, seed):
+        from toyomacro.voigtfit.dictionary_solver import build_dictionary
+
+        sigma, c0, c1 = 0.6, 285.0, 289.2
+        energy = np.linspace(c0 - 6, c1 + 6, 160, dtype=np.float32)
+        rng = np.random.default_rng(seed)
+        spectra = np.zeros((n, 160))
+        for c in (c0, c1):
+            shift = rng.uniform(-0.15, 0.15, n)
+            g = np.maximum(gamma + rng.uniform(-gamma_jitter, gamma_jitter, n), 0.0)
+            for i in range(n):
+                spectra[i] += 1000.0 * reference(
+                    energy.astype(np.float64), c + shift[i], sigma, g[i])[0]
+        dicts = [build_dictionary(energy, np.array([c]), np.array([sigma]), gamma,
+                                  dE_range=(-0.6, 0.6), dE_step=0.04,
+                                  dsigma_range=(-0.3, 0.3), dsigma_step=0.03)
+                 for c in (c0, c1)]
+        return spectra.astype(np.float32), dicts
+
+    def test_a_nan_spectrum(self):
+        from toyomacro.voigtfit.multipeak_solver import solve_alternating_projection
+
+        spectra, dicts = self._problem(64, 0.1, 0.0, seed=1)
+        spectra[7] = np.nan
+        result = solve_alternating_projection(
+            spectra, dicts, apply_newton=True, newton_exact=True)
+        finite = np.isfinite(result.amplitudes).all(axis=1)
+        assert finite.sum() == 63 and not finite[7]
+
+    def test_gamma_stepping_below_zero(self):
+        from toyomacro.voigtfit.multipeak_solver import solve_alternating_projection
+
+        spectra, dicts = self._problem(256, 0.03, 0.03, seed=2)
+        result = solve_alternating_projection(
+            spectra, dicts, apply_newton=True, newton_exact=True,
+            fit_gamma=True, newton_iter=5)
+        assert np.isfinite(result.amplitudes).all()
+        np.testing.assert_allclose(result.amplitudes, 1000.0, rtol=0.05)

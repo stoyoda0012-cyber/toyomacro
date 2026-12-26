@@ -25,22 +25,31 @@ archived on Zenodo for a citable DOI.
   `scipy.special.wofz` on MLX 0.31.2 (Apple Silicon): profile and
   derivatives within 4e-4 of their largest value for
   0.02 ≤ σ ≤ 2 eV, 0 ≤ γ ≤ 3 eV over ±40 eV. Inside the old table the
-  profile is unchanged (1e-7) and the analytic derivatives move by up to
-  1e-3 of their largest value. Where a window leaves the table the
-  analytic kernel is slower (about 0.6× on one machine; inside the table
-  it is not slower). The NumPy paths call `wofz` and were not affected.
+  profile is unchanged (3e-7) and the analytic derivatives move by up to
+  2e-3 of their largest value, towards the reference. Speed, on one
+  loaded machine, so only the rough size is reliable: the analytic
+  kernel runs at about 0.6× where a window leaves the table and is not
+  slower inside it; the profile-only kernels (`voigt_profile_mlx`, the
+  batched bases, `SpectraGeneratorMLX`) ran at 0.5–0.8× in most cases
+  measured, inside the table too. The NumPy solvers call `wofz` and were
+  not affected; `FaddeevaTable.lookup_numpy` and `voigt_profile_numpy`
+  now interpolate for γ/σ between the old limits and the new ones, where
+  they called `wofz` before (difference up to 1e-4 in w).
   ([#85](https://github.com/stoyoda0012-cyber/toyomacro/issues/85))
-- **The MLX Stage 2 refiner fitted two or more spectra at once
+- **The MLX Stage 2 refiner fitted an even number of spectra at once
   wrongly.** `FaddeevaTable.lookup_mlx_batched` assembled its result
   with an indexed add that, on MLX 0.31.2, put values in the wrong
-  spectra; `voigt_basis_batch_mlx_vectorized` and
-  `voigt_basis_with_gradient_mlx` were right for one spectrum only. On a
-  noise-free two-peak spectrum fitted four at a time, the areas came
-  back negative and a hundred times too large. Other MLX versions were
-  not checked. This is the path `HybridPipeline` takes for spectra it
-  flags as anomalous when `enable_stage2` and `use_mlx_stage2` are left
-  at their defaults on a machine with MLX; `FastVoigtFitter` and the
-  examples disable Stage 2.
+  spectra whenever their number was even (2 to 4096 tried; odd numbers
+  were right); `voigt_basis_batch_mlx_vectorized` and
+  `voigt_basis_with_gradient_mlx` inherited it. On a noise-free two-peak
+  spectrum fitted four at a time, the areas came back negative and a
+  hundred times too large. Other MLX versions were not checked. Stage 2
+  runs on the spectra a pipeline flags as anomalous, on a machine with
+  MLX, wherever `enable_stage2` and `use_mlx_stage2` are left at their
+  defaults: a bare `HybridPipeline`, `DepthProfilerBridge`, and
+  `voigtfit.cli process` without `--no-stage2`. `FastVoigtFitter` and
+  the examples disable Stage 2. The check is not run in CI, which has no
+  usable MLX.
 - **`voigt_with_jacobian_mlx` returns analytic derivatives**, as its
   name and summary said. It took central differences with a 0.001 eV
   step on the old table: the width derivatives were not usable for
@@ -90,7 +99,12 @@ archived on Zenodo for a citable DOI.
 
 - `FaddeevaTable`: `y_min` is now 0 and `y_max` about 16; `y_grid` has a
   row at 0 and 390 rows in all (was 100), and three derivative tables
-  are stored. A negative γ now raises `ValueError` in the MLX lookups.
+  are stored (12 MB, was 1.2 MB). `lookup_mlx`, `lookup_mlx_parts` and
+  the scalar profile functions raise `ValueError` for a negative γ.
+  `voigt_exact_jacobian_perspectrum_mlx` does not raise for one
+  spectrum of a batch: a negative γ is evaluated at γ = 0, and a σ that
+  is not positive and finite, or a γ that is not finite, gives NaN for
+  that spectrum.
 
 ### Known issues
 

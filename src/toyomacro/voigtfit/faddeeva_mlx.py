@@ -45,7 +45,7 @@ INV_SQRTPI = 1.0 / SQRTPI
 # Coefficients a_k = (2k-1)!!/2^k of the asymptotic series
 #     w(z) ~ (i/√π) Σ_k a_k z^-(2k+1),   Im z >= 0, |z| -> ∞
 # (Abramowitz & Stegun 7.1.23, written for w). Seven terms: at |z| = 15 the
-# first omitted term is 6e-15 relative to the leading one, far below float32.
+# first omitted term is 4e-14 relative to the leading one, far below float32.
 _ASYMPTOTIC_COEFFS = (1.0, 0.5, 0.75, 1.875, 6.5625, 29.53125, 162.421875)
 
 
@@ -150,6 +150,12 @@ class FaddeevaTable:
         fy = np.clip(np.where(iy0 == 0, f_lin, f_log), 0.0, 1.0)
         return iy0, fy
 
+    def beyond_x(self, x):
+        """Whether any element of the MLX array ``x`` is beyond the x range
+        (or not finite). Evaluates ``x``."""
+        lo, hi = float(mx.min(x)), float(mx.max(x))
+        return not (lo >= self.x_min and hi <= self.x_max)
+
     def outside(self, x, y):
         """True where ``x + iy`` is not covered by the table (NumPy or MLX)."""
         return (x < self.x_min) | (x > self.x_max) | (y > self.y_max)
@@ -226,7 +232,7 @@ class FaddeevaTable:
 
         return result
 
-    def lookup_mlx_parts(self, x, y, imag=True):
+    def lookup_mlx_parts(self, x, y, imag=True, beyond_x=None):
         """Re w and Im w at ``x + iy`` for one scalar ``y`` (MLX).
 
         The shared lookup behind :meth:`lookup_mlx`,
@@ -239,6 +245,8 @@ class FaddeevaTable:
             x: Real part (MLX array, any shape)
             y: Imaginary part (scalar float, >= 0)
             imag: Also return the imaginary part.
+            beyond_x: Whether any x lies beyond the x range, when the caller
+                already knows; None finds out (one evaluation of ``x``).
 
         Returns:
             ``(w_r, w_i)``; ``w_i`` is None when ``imag`` is False.
@@ -279,13 +287,14 @@ class FaddeevaTable:
         w_i = interpolate(self._w_imag_mlx) if imag else None
 
         # Beyond the x range: asymptotic series instead of the edge value.
-        # (Unconditional: asking whether any point is beyond would force an
-        # evaluation, which costs more than the four-term series.)
-        beyond = (x < self.x_min) | (x > self.x_max)
-        a_r, a_i = _asymptotic_w_mlx(x, y, derivative=False, n_terms=4)[:2]
-        w_r = mx.where(beyond, a_r, w_r)
-        if imag:
-            w_i = mx.where(beyond, a_i, w_i)
+        if beyond_x is None:
+            beyond_x = self.beyond_x(x)
+        if beyond_x:
+            beyond = (x < self.x_min) | (x > self.x_max)
+            a_r, a_i = _asymptotic_w_mlx(x, y, derivative=False, n_terms=4)[:2]
+            w_r = mx.where(beyond, a_r, w_r)
+            if imag:
+                w_i = mx.where(beyond, a_i, w_i)
 
         return w_r, w_i
 
@@ -337,7 +346,8 @@ class FaddeevaTable:
 
         # One lookup per component; the table work is vectorized over the
         # remaining axes (energy, and spectra when present).
-        cols = [self.lookup_mlx_parts(x[:, j], float(y[j]), imag=False)[0]
+        beyond_x = self.beyond_x(x)
+        cols = [self.lookup_mlx_parts(x[:, j], float(y[j]), imag=False, beyond_x=beyond_x)[0]
                 for j in range(len(y))]
         return mx.stack(cols, axis=1)
 
@@ -362,7 +372,7 @@ def _asymptotic_w_mlx(x, y, derivative=True, n_terms=len(_ASYMPTOTIC_COEFFS)):
     (``n_terms=4``) are enough there: the first omitted one is 3e-9 of the
     leading one. The derivatives need more — G loses its leading terms, and
     with four terms d(zw)/dz is off by 2e-4 at ``|z| = 15`` — so they are
-    taken with all seven (1e-7). On the real axis the series gives Re w = 0
+    taken with all seven (4e-9, below float32 rounding). On the real axis the series gives Re w = 0
     where the true value is ``exp(-x²)``, below 1e-97 for ``|x| > 15``.
 
     ``x`` and ``y`` are MLX arrays or floats that broadcast. Elements with
@@ -748,7 +758,9 @@ def voigt_exact_jacobian_perspectrum_mlx(energy, centers_b, sigmas_b, gamma):
     ``d(zw)/dz = w + z dw/dz`` cancel their leading terms, which float32
     cannot afford away from the peak.
 
-    Validity and accuracy. ``σ > 0`` and ``γ >= 0`` (a negative γ raises).
+    Validity and accuracy. ``σ > 0`` and ``γ >= 0``. Per spectrum: a
+    negative γ is evaluated at γ = 0, and a σ that is not positive and
+    finite, or a γ that is not finite, gives NaN for that spectrum only.
     Against ``scipy.special.wofz`` over ``0.02 <= σ <= 2`` eV,
     ``0 <= γ <= 3`` eV and a ±40 eV window, each output is within 4e-4 of
     its own largest value — the bilinear interpolation at ``dx = 0.02`` sets
@@ -805,9 +817,15 @@ def voigt_exact_jacobian_perspectrum_mlx(energy, centers_b, sigmas_b, gamma):
     fx = mx.clip(ix - ix0.astype(mx.float32), 0.0, 1.0)
 
     # y bilinear indices/weights (per spectrum) computed on CPU
+    # A batch is not refused for one spectrum: a spectrum whose σ is not a
+    # positive finite number, or whose γ is not finite, comes back as NaN,
+    # and a negative γ is evaluated at γ = 0 (a fit that lets γ move can step
+    # just below zero).
     yv = np.asarray(yval).astype(np.float64)
-    if not np.all(yv >= 0.0):
-        raise ValueError("gamma/(sigma*sqrt(2)) must be >= 0 for every spectrum")
+    sig_np = np.asarray(sigmas_b).astype(np.float64)
+    invalid = ~np.isfinite(yv) | ~np.isfinite(sig_np) | ~(sig_np > 0.0)
+    yv = np.where(invalid, 0.0, np.maximum(yv, 0.0))
+    yval = mx.array(yv.astype(np.float32))
     iy, fy = table.y_index(yv)
     row0 = mx.array((iy * nx).astype(np.int32))[:, None]   # offset of row iy0
     fy_mx = mx.array(fy.astype(np.float32))[:, None]   # (batch, 1)
@@ -850,6 +868,8 @@ def voigt_exact_jacobian_perspectrum_mlx(energy, centers_b, sigmas_b, gamma):
         re_dzw = mx.where(outside, a_dzw, re_dzw)
 
     inv = 1.0 / (s * SQRT2PI)
+    if invalid.any():
+        inv = mx.where(mx.array(invalid)[:, None], float("nan"), inv)
     Phi = wr * inv
 
     # ∂V/∂c = Re(dw/dz · dz/dc) / (σ√2π), dz/dc = -1/(σ√2)
