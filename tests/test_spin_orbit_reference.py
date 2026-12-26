@@ -473,3 +473,134 @@ class TestIntensityRatio:
     def test_non_finite_photon_energy_raises(self, energy):
         with pytest.raises(ValueError):
             CrossSection.get_spin_orbit_intensity_ratio("Au", "4f", energy, table="scofield")
+
+
+#: Withheld midpoints by (subshell, interval of the j- line counted from 0)
+EXPECTED_WITHHELD = {
+    ("2p", 0): 2, ("3d", 0): 26, ("3d", 1): 1, ("4d", 0): 3, ("4p", 0): 8,
+}
+
+
+class TestRatioJustAboveAnEdge:
+    """A component's cross-section can rise steeply above its threshold, and
+    the Scofield table has few cells there. Interpolating across them gave
+    ratios far from the statistical one, reported as tabulated."""
+
+    @pytest.mark.parametrize(("element", "energy"), [
+        ("Lu", 1747.0), ("Hf", 1820.0), ("Sm", 1253.6),
+        ("Re", 2042.4), ("Au", 2400.0), ("Rn", 3175.0),
+    ])
+    def test_scofield_3d_gives_no_ratio_between_the_cells_above_the_edge(
+            self, element, energy):
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            element, "3d", energy, table="scofield")
+        assert (r.ratio, r.status) == (None, "not_resolved_by_grid")
+        # The two interpolated component values are still reported
+        assert r.j_minus.value > 0 and r.j_plus.value > 0
+        assert not r.j_minus.components[0].at_tabulated_cell
+
+    def test_the_other_table_still_answers_where_it_resolves_the_edge(self):
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            "Lu", "3d", 1747.0, table="trzhaskovskaya")
+        assert (round(r.ratio, 3), r.status) == (0.685, "tabulated")
+
+    def test_at_a_tabulated_cell_the_ratio_is_the_tables_own(self):
+        """Lu 3d3/2 at its first Scofield cell: small, and what is printed."""
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            "Lu", "3d", 1662.4, table="scofield")
+        assert r.j_minus.components[0].at_tabulated_cell
+        assert r.j_plus.components[0].at_tabulated_cell
+        assert (round(r.ratio, 3), r.status) == (0.228, "tabulated")
+
+    def test_past_the_edge_intervals_the_ratio_is_given(self):
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            "Lu", "3d", 2100.0, table="scofield")
+        assert (round(r.ratio, 3), r.status) == (0.702, "tabulated")
+
+    def test_scofield_agrees_with_trzhaskovskaya_wherever_it_gives_a_ratio(self):
+        """Every 2p and 3d doublet of the Scofield table, 60 energies over
+        each line's own range. Where both tables answer 'tabulated' the two
+        calculations differ by 5.4 % at most (Ho 3d); before the test for
+        edge intervals the largest difference was 46 %."""
+        table = CrossSection.to_dict("scofield")
+        compared = withheld = 0
+        worst = 0.0
+        for element, lines in table["data"].items():
+            for subshell, j_minus in (("2p", "2p1/2"), ("3d", "3d3/2")):
+                cells = [e for e, sigma in zip(table["photon_energies"],
+                                               lines.get(j_minus, {}).get(
+                                                   "cross_sections", []))
+                         if sigma]
+                if len(cells) < 2:
+                    continue
+                span = math.log(cells[-1] / cells[0])
+                for k in range(60):
+                    energy = cells[0] * math.exp(span * k / 59)
+                    sco = CrossSection.get_spin_orbit_intensity_ratio(
+                        element, subshell, energy, table="scofield")
+                    withheld += sco.status == "not_resolved_by_grid"
+                    if sco.ratio is None:
+                        continue
+                    trz = CrossSection.get_spin_orbit_intensity_ratio(
+                        element, subshell, energy, table="trzhaskovskaya")
+                    if trz.status == "tabulated":
+                        compared += 1
+                        worst = max(worst, abs(sco.ratio / trz.ratio - 1.0))
+        assert compared > 3000
+        assert 0 < withheld < 0.01 * 10560
+        assert worst < 0.06
+
+    @pytest.mark.parametrize(("element", "energy", "withheld"), [
+        ("Fr", 3400.0, True),    # 0.905 at 3160.7 eV, 0.725 at 3640.6 eV: 25 %
+        ("Po", 2900.0, False),   # 0.830 at 2823 eV, 0.709 at 3000 eV: 17 %
+    ])
+    def test_either_side_of_the_tolerance(self, element, energy, withheld):
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            element, "3d", energy, table="scofield")
+        assert (r.status == "not_resolved_by_grid") is withheld
+
+    def test_how_many_edge_intervals_are_withheld_on_scofield(self):
+        """The midpoints of the first four intervals of every j- line."""
+        table = CrossSection.to_dict("scofield")
+        withheld: Counter = Counter()
+        for element, lines in table["data"].items():
+            for key, line in lines.items():
+                if not key.endswith(("p1/2", "d3/2", "f5/2")):
+                    continue
+                cells = [e for e, sigma in zip(table["photon_energies"],
+                                               line["cross_sections"]) if sigma]
+                for k, (lo, hi) in enumerate(zip(cells[:4], cells[1:5])):
+                    r = CrossSection.get_spin_orbit_intensity_ratio(
+                        element, key[:2], (lo + hi) / 2, table="scofield")
+                    if r.status == "not_resolved_by_grid":
+                        withheld[key[:2], k] += 1
+        assert dict(withheld) == EXPECTED_WITHHELD
+
+    def test_trzhaskovskaya_ratios_are_not_tested(self):
+        """Its lines start 100 eV above the edge. Au 5d changes from 0.833
+        to 0.652 across its first interval and is still given."""
+        table = CrossSection.to_dict("trzhaskovskaya")
+        statuses: Counter = Counter()
+        for element, lines in table["data"].items():
+            for key, line in lines.items():
+                if not key.endswith(("p1/2", "d3/2", "f5/2")):
+                    continue
+                cells = line["photon_energies"]
+                for lo, hi in zip(cells[:3], cells[1:4]):
+                    statuses[CrossSection.get_spin_orbit_intensity_ratio(
+                        element, key[:2], (lo + hi) / 2,
+                        table="trzhaskovskaya").status] += 1
+        assert statuses["tabulated"] > 1000
+        assert "not_resolved_by_grid" not in statuses
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            "Au", "5d", 160.0, table="trzhaskovskaya")
+        assert r.status == "tabulated" and 0.652 < r.ratio < 0.833
+
+    def test_the_new_status_is_a_ratio_status_only(self):
+        from typing import get_args
+
+        from toyomacro.data.cross_section import LookupStatus, RatioStatus
+
+        assert set(get_args(RatioStatus)) - set(get_args(LookupStatus)) == {
+            "not_resolved_by_grid"}
+

@@ -376,6 +376,22 @@ LookupMethod = Literal["pchip", "polyfit", "single_cell", "power_law_above",
 
 _KNOWN_ZERO: frozenset[str] = frozenset({"below_threshold", "unoccupied"})
 
+#: Status of a spin-orbit intensity ratio: a :data:`LookupStatus`, or
+#: ``"not_resolved_by_grid"`` when the ratio changes too much between the
+#: tabulated cells around the photon energy to be interpolated (no ratio).
+RatioStatus = Literal[
+    "tabulated", "extrapolated_above", "outside_range_above",
+    "outside_range_below", "below_threshold", "unoccupied", "not_in_table",
+    "not_resolved_by_grid",
+]
+
+#: A ratio is not interpolated across one of the first
+#: ``_RATIO_EDGE_INTERVALS`` intervals of a component's grid if the ratio
+#: itself changes by ``_RATIO_INTERVAL_TOLERANCE`` or more over it. Both are
+#: conventions, chosen on the comparison recorded in docs/DATA_SOURCES.md.
+_RATIO_INTERVAL_TOLERANCE = 0.2
+_RATIO_EDGE_INTERVALS = 2
+
 
 @dataclass(frozen=True)
 class ComponentLookup:
@@ -447,11 +463,15 @@ class CrossSectionLookup:
 class SpinOrbitIntensityRatio:
     """σ(j-)/σ(j+) of one subshell, both read at the same photon energy.
 
-    ``ratio`` is None unless both components have a positive value.
-    ``status`` is the status of the component that stopped the ratio, or,
-    when there is a ratio, the least supported of the two (``tabulated``
-    unless one was extrapolated). ``j_minus`` and ``j_plus`` are the two
-    :class:`CrossSectionLookup` results the ratio was taken from.
+    ``ratio`` is None unless both components have a positive value and
+    the table's grid resolves the ratio at this energy. ``status`` is the
+    status of the component that stopped the ratio; ``not_resolved_by_grid``
+    when both have a value but the photon energy lies just above an edge,
+    between two cells at which the ratio differs by 20 % or more; or, when
+    there is a
+    ratio, the least supported of the two (``tabulated`` unless one was
+    extrapolated). ``j_minus`` and ``j_plus`` are the two
+    :class:`CrossSectionLookup` results, given in every case.
     """
 
     element: str
@@ -459,7 +479,7 @@ class SpinOrbitIntensityRatio:
     photon_energy: float
     table: str
     ratio: float | None
-    status: LookupStatus
+    status: RatioStatus
     j_minus: CrossSectionLookup
     j_plus: CrossSectionLookup
 
@@ -1191,6 +1211,36 @@ class CrossSection:
         ratio is None too when either component has no value or is a known
         zero (below its threshold, unoccupied); ``status`` then says which.
 
+        **Just above an edge the grid may not resolve the ratio.** A
+        component's cross-section can rise steeply in the first tens of eV
+        above its threshold (3d and 4d lines of heavy elements), and the
+        Scofield table has few cells there: for Lu 3d3/2 one at 1662.4 eV
+        and the next at 2000 eV. Interpolating each component across such
+        an interval gave 0.349 for Lu 3d at 1747 eV, where the
+        Trzhaskovskaya table gives 0.685. So when the photon energy lies
+        inside one of the first two intervals of a component's cells, and
+        the ratio at the two cells that bound it differs by 20 % or more of
+        the smaller, no ratio is given and ``status`` is
+        ``not_resolved_by_grid``. At a tabulated cell the ratio is the
+        table's own and is given. The Trzhaskovskaya table is not tested:
+        each of its lines starts 100 eV above its edge and is tabulated
+        from there on a regular grid. The two component values in ``j_minus``
+        and ``j_plus`` are still the interpolated ones, and in such an
+        interval they are not reliable either: ``lookup`` and
+        ``lookup_with_status`` do not apply this test.
+
+        Both numbers are conventions. Over a scan of every doublet of the
+        Scofield table the test withholds 0.44 % of the energies; where the
+        Trzhaskovskaya table also has a value, the Scofield ratios that
+        remain differ from it by at most 6.4 %, a difference between two
+        calculations and not an error bound. About half of the scanned
+        energies have no Trzhaskovskaya value to compare with, and the 6.4
+        % does not bound those: a ratio given inside an edge interval can
+        be off by up to the change across it, 17 % for Po 3d between 2823
+        and 3000 eV, the largest that is kept. The test also withholds
+        ratios that were close: Gd to Ho 3d at Al Kα, where the
+        Trzhaskovskaya table answers.
+
         This is a theoretical, atomic quantity. **A theoretical
         cross-section ratio does not guarantee the measured peak-area
         ratio; the difference is often inconspicuous in a wide scan and can
@@ -1242,10 +1292,12 @@ class CrossSection:
         plus = cls.lookup_with_status(element, f"{base}{j_hi}", photon_energy, table)
 
         ratio = None
-        status: LookupStatus
+        status: RatioStatus
         stopped = [r for r in (minus, plus) if r.value is None or r.value <= 0.0]
         if stopped:
             status = stopped[0].status
+        elif not cls._ratio_is_resolved(element, base, components, photon_energy, table):
+            status = "not_resolved_by_grid"
         else:
             ratio = minus.value / plus.value
             # A component with a value is tabulated or extrapolated above
@@ -1257,6 +1309,62 @@ class CrossSection:
             table=table or cls._default_table, ratio=ratio, status=status,
             j_minus=minus, j_plus=plus,
         )
+
+    @classmethod
+    def _ratio_is_resolved(
+        cls,
+        element: str,
+        base: str,
+        components: tuple[str, str],
+        photon_energy: float,
+        table: str | None,
+    ) -> bool:
+        """Whether the cells around ``photon_energy`` agree on the ratio.
+
+        Tested for each component when ``photon_energy`` lies inside one of
+        the first ``_RATIO_EDGE_INTERVALS`` intervals of its cells, where a
+        cross-section can rise steeply above its threshold: the ratio is
+        taken at the two cells that bound the interval, and a change of
+        ``_RATIO_INTERVAL_TOLERANCE`` or more of the smaller one means
+        interpolation inside cannot be trusted. An energy at a cell of a
+        component is not tested against that component, and neither is an
+        interval with an end at which the other component has no value.
+        Only lines on the table's shared grid are tested (Scofield), where
+        a line's first cell is at its own threshold.
+        """
+        elem_data = cls._get_data(table).get("data", {}).get(element, {})
+        data = cls._get_data(table)
+
+        def raw_ratio(energy: float) -> float | None:
+            values = [
+                cls.lookup_with_status(element, f"{base}{j}", energy, table).value
+                for j in components
+            ]
+            if any(v is None or v <= 0.0 for v in values):
+                return None
+            return values[0] / values[1]
+
+        for j in components:
+            line = elem_data.get(f"{base}{j}") or {}
+            if line.get("photon_energies"):
+                # A line on its own axis (Trzhaskovskaya) starts 100 eV
+                # above its edge, past the rise this test is for.
+                continue
+            cells = [e for e, _ in cls._valid_points(line, data)]
+            if any(math.isclose(photon_energy, e, rel_tol=1e-12) for e in cells):
+                continue
+            below = [e for e in cells if e < photon_energy]
+            above = [e for e in cells if e > photon_energy]
+            if not below or not above or len(below) > _RATIO_EDGE_INTERVALS:
+                continue
+            ends = (raw_ratio(below[-1]), raw_ratio(above[0]))
+            if ends[0] is None or ends[1] is None:
+                # The other component has no value at this cell (its own
+                # grid starts higher): this interval cannot be tested.
+                continue
+            if abs(ends[0] - ends[1]) >= _RATIO_INTERVAL_TOLERANCE * min(ends):
+                return False
+        return True
 
     @classmethod
     def get_available_photon_energies(cls, table: str | None = None) -> list[float]:

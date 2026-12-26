@@ -1018,7 +1018,24 @@ through `lookup_with_status` at the same photon energy — on
 `trzhaskovskaya` each line at its own E + Eb — with both lookups
 attached. The ratio is `None`, with the status that stopped it, when
 either component has no positive value; Yeh–Lindau stores no
-j-resolved line, so it always gives `None` with `not_in_table`. A
+j-resolved line, so it always gives `None` with `not_in_table`.
+
+Just above an edge the ratio is also `None`, with status
+`not_resolved_by_grid`: when the photon energy lies inside one of the
+first two intervals of a component's tabulated cells and the ratio at
+the two cells that bound it differs by 20 % or more. A cross-section
+can rise steeply in the first tens of eV above its threshold, and the
+Scofield table has few cells there (Lu 3d3/2: 1662.4 eV, then 2000
+eV). Scofield gave 0.349 for Lu 3d at 1747 eV, where Trzhaskovskaya
+gives 0.685. At a tabulated cell the ratio is the table's own and is
+given. Trzhaskovskaya ratios are not tested: each of its lines starts
+100 eV above its edge. `not_resolved_by_grid` is a status of the ratio only; the two
+component lookups, and `lookup` / `lookup_with_status` in general, do
+not apply this test, so a single component read inside such an
+interval is still reported as `tabulated` (for Lu 3d3/2 at 1747 eV the
+Scofield value over the Trzhaskovskaya value is 45 % below the quotient
+the two tables keep from 2000 eV up). The 20 % and the two intervals
+are conventions: see `DATA_SOURCES.md`, *The spin-orbit reference*. A
 theoretical cross-section ratio does not guarantee the measured
 peak-area ratio; the difference is often inconspicuous in a wide scan
 and can become visible in a narrow scan. Instrument response, emission
