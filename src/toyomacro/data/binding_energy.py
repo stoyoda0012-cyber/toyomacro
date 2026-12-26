@@ -297,8 +297,10 @@ class BindingEnergy:
 
         Calculates the energy difference between j=l-1/2 and j=l+1/2 states
         of ``binding_energy.json``, which stores mostly integer eV and
-        stores many pairs with one value for both members: a 0.0 here
-        means "one value stored", not "no splitting". Kept for
+        stores 77 of its 472 pairs with one value for both members (levels
+        its source does not resolve, and the rows of Md-Lr): a 0.0 here
+        means "one value stored", not "no splitting". The doublets of
+        Np-Fm hold the values the 2018/2019 Trzhaskovskaya tables print. Kept for
         compatibility; use :meth:`get_spin_orbit` for the reference value
         with its source and state (Si 2p: 0.6 eV there, 1.0 here).
 

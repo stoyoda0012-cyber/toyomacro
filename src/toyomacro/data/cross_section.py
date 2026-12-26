@@ -1326,7 +1326,8 @@ class CrossSection:
         cross-section can rise steeply above its threshold: the ratio is
         taken at the two cells that bound the interval, and a change of
         ``_RATIO_INTERVAL_TOLERANCE`` or more of the smaller one means
-        interpolation inside cannot be trusted. An energy at a cell of a
+        interpolation inside cannot be trusted. The two cells are read as
+        the table prints them, whatever ``BindingEnergy`` says of them. An energy at a cell of a
         component is not tested against that component, and neither is an
         interval with an end at which the other component has no value.
         Only lines on the table's shared grid are tested (Scofield), where
@@ -1336,12 +1337,18 @@ class CrossSection:
         data = cls._get_data(table)
 
         def raw_ratio(energy: float) -> float | None:
-            values = [
-                cls.lookup_with_status(element, f"{base}{j}", energy, table).value
-                for j in components
-            ]
-            if any(v is None or v <= 0.0 for v in values):
-                return None
+            # The cells as the table prints them, not through the
+            # BindingEnergy threshold: whether the grid resolves the ratio
+            # is a property of the table. A threshold a few eV above the
+            # line's first cell (Es 4d3/2: cell at 1031.1 eV, BindingEnergy
+            # 1032.4) would otherwise leave the interval untested.
+            values = []
+            for j in components:
+                cells = dict(cls._valid_points(elem_data.get(f"{base}{j}") or {}, data))
+                hit = [v for e, v in cells.items() if math.isclose(energy, e, rel_tol=1e-12)]
+                if not hit or hit[0] <= 0.0:
+                    return None
+                values.append(hit[0])
             return values[0] / values[1]
 
         for j in components:
