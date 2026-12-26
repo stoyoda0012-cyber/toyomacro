@@ -442,7 +442,7 @@ function, about 4.7 eV. Treating "below it" as a known zero would drop a
 component that is open. Where the table's cells and `BindingEnergy`
 disagree the threshold wins, as
 in v0.4.0: `below_threshold` withholds cells the table prints below the
-`BindingEnergy` value (47 on Yeh–Lindau, e.g. As 2s at Al Kα; 73 on
+`BindingEnergy` value (48 on Yeh–Lindau, e.g. As 2s at Al Kα; 82 on
 Scofield, e.g. Ar 1s1/2 at 3199.8 eV; none on Trzhaskovskaya, whose
 cells start 100 eV above its own binding energies), and the known limits of that source apply: unresolved
 spin-orbit pairs are stored with one value for both members (Co 3p at

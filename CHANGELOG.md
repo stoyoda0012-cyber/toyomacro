@@ -110,7 +110,7 @@ archived on Zenodo for a citable DOI.
   - `BindingEnergy.lookup`, `from_string`, `get_spin_orbit_split` (no
     longer 0.0 for these 48) and MCP `lookup_binding_energy`;
   - MCP `calculate_sensitivity`: kinetic energy, IMFP and sensitivity
-    follow the binding energy (Np 4p at Al Kα on Scofield, 0.167 to
+    follow the binding energy (Np 4p at Al Kα on Scofield, in Si, 0.167 to
     0.155; much more near a threshold);
   - the ionization threshold `CrossSection` uses. With default
     arguments no cross section that was a number is a different
@@ -137,10 +137,11 @@ archived on Zenodo for a citable DOI.
 
 - `FaddeevaTable`: `y_min` is now 0 and `y_max` about 16; `y_grid` has a
   row at 0 and 390 rows in all (was 100), and three derivative tables
-  are stored (12 MB, was 1.2 MB). `lookup_mlx`, `lookup_mlx_parts` and
-  the scalar profile functions raise `ValueError` for a negative γ.
-  `voigt_exact_jacobian_perspectrum_mlx` does not raise for one
-  spectrum of a batch: a negative γ is evaluated at γ = 0, and a σ that
+  are stored (12 MB, was 1.2 MB). `lookup_mlx`, `lookup_mlx_parts`,
+  `voigt_profile_mlx` and `voigt_basis_mlx` raise `ValueError` for a
+  negative γ. `voigt_exact_jacobian_perspectrum_mlx` and
+  `voigt_with_jacobian_mlx`, which calls it, do not raise, so that one
+  spectrum cannot stop a batch: a negative γ is evaluated at γ = 0, and a σ that
   is not positive and finite, or a γ that is not finite, gives NaN for
   that spectrum.
 
@@ -169,6 +170,10 @@ archived on Zenodo for a citable DOI.
   283.4 eV lies above Pu 5p1/2 = 282.5 (the 2002 paper prints 274 for
   Np), Cm and Bk 5d3/2 are both 130.4, and 6p3/2 does not rise with Z.
   They are copied as the 2018 paper prints them and were not resolved.
+- Of those recorded under [0.8.1] and [0.8.0], two are closed here: the
+  in-place fit that kept an earlier `fitpara_compressed`, and the 125
+  equal pairs of `binding_energy.json`, now 77 as described above. The
+  others stand unchanged.
 
 ## [0.8.1] - 2026-12-26
 

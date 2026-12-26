@@ -108,7 +108,8 @@ points in 6 ≤ |z| < 7 have a median error 25 times below the band
 maximum. The test suite asserts the population figure at 10⁻¹⁰.
 
 NumPy float64 is the reference implementation and the only one. The MLX
-Jacobian in the engine covers σ/γ ≥ 0.71 only and is not used here.
+Jacobian in the engine is not used here (when this was written it
+covered σ/γ ≥ 0.71 only; since v0.9.0 it has no such limit).
 
 ## 3. The Fisher matrix
 
