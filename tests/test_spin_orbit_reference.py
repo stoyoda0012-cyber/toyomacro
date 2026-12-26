@@ -473,3 +473,82 @@ class TestIntensityRatio:
     def test_non_finite_photon_energy_raises(self, energy):
         with pytest.raises(ValueError):
             CrossSection.get_spin_orbit_intensity_ratio("Au", "4f", energy, table="scofield")
+
+
+class TestRatioJustAboveAnEdge:
+    """A component's cross-section can rise steeply above its threshold, and
+    the Scofield table has few cells there. Interpolating across them gave
+    ratios far from the statistical one, reported as tabulated."""
+
+    @pytest.mark.parametrize(("element", "energy"), [
+        ("Lu", 1747.0), ("Hf", 1820.0), ("Sm", 1253.6),
+        ("Re", 2042.4), ("Au", 2400.0), ("Rn", 3175.0),
+    ])
+    def test_scofield_3d_gives_no_ratio_between_the_cells_above_the_edge(
+            self, element, energy):
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            element, "3d", energy, table="scofield")
+        assert (r.ratio, r.status) == (None, "not_resolved_by_grid")
+        # The two interpolated component values are still reported
+        assert r.j_minus.value > 0 and r.j_plus.value > 0
+        assert not r.j_minus.components[0].at_tabulated_cell
+
+    def test_the_other_table_still_answers_where_it_resolves_the_edge(self):
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            "Lu", "3d", 1747.0, table="trzhaskovskaya")
+        assert (round(r.ratio, 3), r.status) == (0.685, "tabulated")
+
+    def test_at_a_tabulated_cell_the_ratio_is_the_tables_own(self):
+        """Lu 3d3/2 at its first Scofield cell: small, and what is printed."""
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            "Lu", "3d", 1662.4, table="scofield")
+        assert r.j_minus.components[0].at_tabulated_cell
+        assert r.j_plus.components[0].at_tabulated_cell
+        assert (round(r.ratio, 3), r.status) == (0.228, "tabulated")
+
+    def test_past_the_edge_intervals_the_ratio_is_given(self):
+        r = CrossSection.get_spin_orbit_intensity_ratio(
+            "Lu", "3d", 2100.0, table="scofield")
+        assert (round(r.ratio, 3), r.status) == (0.702, "tabulated")
+
+    def test_scofield_agrees_with_trzhaskovskaya_wherever_it_gives_a_ratio(self):
+        """Every 2p and 3d doublet of the Scofield table, 60 energies over
+        each line's own range. Where both tables answer 'tabulated' the two
+        calculations differ by 5.4 % at most (Ho 3d); before the test for
+        edge intervals the largest difference was 49 %."""
+        table = CrossSection.to_dict("scofield")
+        compared = withheld = 0
+        worst = 0.0
+        for element, lines in table["data"].items():
+            for subshell, j_minus in (("2p", "2p1/2"), ("3d", "3d3/2")):
+                cells = [e for e, sigma in zip(table["photon_energies"],
+                                               lines.get(j_minus, {}).get(
+                                                   "cross_sections", []))
+                         if sigma]
+                if len(cells) < 2:
+                    continue
+                span = math.log(cells[-1] / cells[0])
+                for k in range(60):
+                    energy = cells[0] * math.exp(span * k / 59)
+                    sco = CrossSection.get_spin_orbit_intensity_ratio(
+                        element, subshell, energy, table="scofield")
+                    withheld += sco.status == "not_resolved_by_grid"
+                    if sco.ratio is None:
+                        continue
+                    trz = CrossSection.get_spin_orbit_intensity_ratio(
+                        element, subshell, energy, table="trzhaskovskaya")
+                    if trz.status == "tabulated":
+                        compared += 1
+                        worst = max(worst, abs(sco.ratio / trz.ratio - 1.0))
+        assert compared > 3000
+        assert 0 < withheld < 0.01 * 10560
+        assert worst < 0.06
+
+    def test_the_new_status_is_a_ratio_status_only(self):
+        from typing import get_args
+
+        from toyomacro.data.cross_section import LookupStatus, RatioStatus
+
+        assert set(get_args(RatioStatus)) - set(get_args(LookupStatus)) == {
+            "not_resolved_by_grid"}
+

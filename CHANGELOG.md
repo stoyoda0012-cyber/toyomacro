@@ -8,6 +8,42 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`CrossSection.get_spin_orbit_intensity_ratio` returned wrong ratios
+  just above an edge on the Scofield table, as `tabulated`.** Lu 3d at
+  1747 eV gave 0.349, Hf 3d at 1820 eV 0.363, Sm 3d at Mg Kα 0.462 and
+  Au 3d at 2400 eV 0.214, where the statistical ratio is 0.667 and the
+  Trzhaskovskaya table gives 0.685 to 0.687 for the first three. A d
+  line rises steeply in the first tens of eV above its threshold, and
+  the Scofield table has few cells there (Lu 3d3/2: 1662.4 eV, then
+  2000 eV), so interpolating each component missed the rise.
+  - The ratio is now `None`, with the new status
+    `not_resolved_by_grid`, when the photon energy lies inside one of
+    the first two intervals of a component's cells and the ratio at the
+    two cells that bound it differs by 20 % or more. At a tabulated
+    cell the ratio is the table's own and is given.
+  - Over every doublet of the Scofield table this withholds 0.44 % of
+    the scanned energies. Where the Trzhaskovskaya table also has a
+    value, the Scofield ratios that remain differ from it by at most
+    6.4 % (49 % before). The 20 % and the two intervals are
+    conventions; the comparison is in `docs/DATA_SOURCES.md`.
+  - Nine Trzhaskovskaya ratios are withheld by the same test (Pt and Au
+    4p near 1 keV). No other value changes.
+  - `SpinOrbitIntensityRatio.status` is typed `RatioStatus`:
+    `LookupStatus` plus `not_resolved_by_grid`.
+
+### Known issues
+
+- **A single Scofield component read just above its edge is still
+  interpolated across the same sparse cells and reported as
+  `tabulated`.** For Lu 3d3/2 at 1747 eV the value is about 45 % low
+  against the Trzhaskovskaya one, judged by the quotient the two tables
+  keep from 2000 eV up. This affects `lookup`, `lookup_with_status`,
+  the bare-subshell sum and MCP `calculate_sensitivity` on the Scofield
+  table in the first intervals above a d edge of a heavy element. It
+  has been so since the table was added; only the ratio is fixed here.
+
 ## [0.8.1] - 2026-12-26
 
 Archived on Zenodo:

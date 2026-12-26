@@ -552,6 +552,43 @@ the bundled file with a fresh build byte for byte, so a change to any
 of its inputs, the in-code splittings included, fails until the file is
 rebuilt and the change to the reference is reviewed.
 
+### The intensity ratio just above an edge
+
+`CrossSection.get_spin_orbit_intensity_ratio` gives no ratio (status
+`not_resolved_by_grid`) when the photon energy lies inside one of the
+first two intervals of a component's tabulated cells and the ratio at
+the two cells that bound the interval differs by 20 % or more of the
+smaller. The reason is the Scofield grid: a d line of a heavy element
+rises steeply in the first tens of eV above its threshold (Lu 3d5/2:
+0.263 Mb at 1589.1 eV, 0.719 Mb at 1639.9 eV), and the next cell of the
+table can be hundreds of eV away (Lu 3d3/2: 1662.4 eV, then 2000 eV).
+Interpolating a component across such an interval misses the rise.
+
+The two numbers are conventions, chosen on this comparison, made with
+the bundled tables only:
+
+- Scanned: every p, d and f doublet of the Scofield table, 400
+  energies over the range both components share plus the cells
+  themselves, 235,356 energies in all.
+- Withheld by the test: 1,026 (0.44 %).
+- Where the Trzhaskovskaya table also answers `tabulated` (118,934 of
+  the energies), the Scofield ratio differed from it by up to 49 %
+  before the test and by at most 6.4 % after it, with none above 7 %.
+  The remaining differences are between two calculations (4p of the
+  heaviest elements), not an error bound.
+- A test on the 20 % alone, at any interval, withholds 2,879 Scofield
+  energies and also 3,971 of the Trzhaskovskaya ones, where the ratio
+  of heavy p levels changes that much between cells of a regular grid.
+  Restricted to the first two intervals it withholds nine
+  Trzhaskovskaya energies (Pt and Au 4p near 1 keV).
+- About half of the scanned energies have no Trzhaskovskaya value, so
+  the Scofield ratios kept there are not checked by this comparison.
+- Not compared with a measurement.
+
+The single components are not covered: `lookup` and
+`lookup_with_status` still interpolate across the same intervals and
+report `tabulated`.
+
 ## In-code constants
 
 Two modules carry small curated sets of scalar physical constants
