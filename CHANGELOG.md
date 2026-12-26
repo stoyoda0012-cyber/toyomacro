@@ -39,6 +39,16 @@ archived on Zenodo for a citable DOI.
     is adopted. The fitters, `BindingEnergy.lookup`,
     `get_spin_orbit_split` and the intensity ratio are untouched.
 
+### Fixed
+
+- **A new install of the `mcp` extra could not start the MCP server.**
+  The extra asked for `mcp>=1.2` with no upper bound, and an install
+  made today resolves to mcp 2, where the `FastMCP` class the server
+  imports has been renamed: `python -m toyomacro.mcp_server` stopped
+  with `ModuleNotFoundError`. The extra now asks for `mcp>=1.2,<2`. An
+  existing v0.8.0 environment is repaired with `pip install "mcp<2"`.
+  The server has not been ported to mcp 2.
+
 ### Known issues
 
 - **No spin-orbit entry is `adopted`**, so MCP `lookup_binding_energy`

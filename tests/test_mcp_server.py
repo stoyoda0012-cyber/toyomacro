@@ -12,6 +12,18 @@ pytest.importorskip("mcp")
 from toyomacro import mcp_server  # noqa: E402
 
 
+def test_the_mcp_extra_stays_below_mcp_2():
+    """The server imports mcp.server.fastmcp, which mcp 2 renamed; an
+    extra without an upper bound installs a server that cannot start."""
+    import tomllib
+    from pathlib import Path
+
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    (requirement,) = pyproject["project"]["optional-dependencies"]["mcp"]
+    assert requirement.replace(" ", "") == "mcp>=1.2,<2"
+
+
 class TestReferenceDataTools:
     def test_lookup_binding_energy(self):
         out = json.loads(mcp_server.lookup_binding_energy("Si", "2p"))
