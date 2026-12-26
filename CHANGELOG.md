@@ -23,13 +23,18 @@ archived on Zenodo for a citable DOI.
     the first two intervals of a component's cells and the ratio at the
     two cells that bound it differs by 20 % or more. At a tabulated
     cell the ratio is the table's own and is given.
+  - Trzhaskovskaya ratios are not tested and do not change: each of
+    its lines starts 100 eV above its edge. No other value changes.
   - Over every doublet of the Scofield table this withholds 0.44 % of
     the scanned energies. Where the Trzhaskovskaya table also has a
     value, the Scofield ratios that remain differ from it by at most
-    6.4 % (49 % before). The 20 % and the two intervals are
-    conventions; the comparison is in `docs/DATA_SOURCES.md`.
-  - Nine Trzhaskovskaya ratios are withheld by the same test (Pt and Au
-    4p near 1 keV). No other value changes.
+    6.4 % (49 % before). Where it has none the ratios kept are not
+    bounded by that: Po 3d between 2823 and 3000 eV can be off by up
+    to 17 %. Ratios that were close are withheld too (Gd to Ho 3d at
+    Al Kα). The 20 % and the two intervals are conventions; the
+    comparison is in `docs/DATA_SOURCES.md`.
+  - A status value is added to a supported result and numbers become
+    `None`, which `docs/API.md` reserves for a minor version.
   - `SpinOrbitIntensityRatio.status` is typed `RatioStatus`:
     `LookupStatus` plus `not_resolved_by_grid`.
 

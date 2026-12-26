@@ -560,29 +560,43 @@ first two intervals of a component's tabulated cells and the ratio at
 the two cells that bound the interval differs by 20 % or more of the
 smaller. The reason is the Scofield grid: a d line of a heavy element
 rises steeply in the first tens of eV above its threshold (Lu 3d5/2:
-0.263 Mb at 1589.1 eV, 0.719 Mb at 1639.9 eV), and the next cell of the
+0.263 Mb at 1608.8 eV, 0.719 Mb at 1649.2 eV), and the next cell of the
 table can be hundreds of eV away (Lu 3d3/2: 1662.4 eV, then 2000 eV).
 Interpolating a component across such an interval misses the rise.
 
 The two numbers are conventions, chosen on this comparison, made with
 the bundled tables only:
 
-- Scanned: every p, d and f doublet of the Scofield table, 400
-  energies over the range both components share plus the cells
-  themselves, 235,356 energies in all.
+- Scanned: every p, d and f doublet of the Scofield table, at 400
+  log-spaced energies over the range both components share plus the
+  j− cells in that range. 235,356 of those energies had a ratio.
 - Withheld by the test: 1,026 (0.44 %).
 - Where the Trzhaskovskaya table also answers `tabulated` (118,934 of
   the energies), the Scofield ratio differed from it by up to 49 %
-  before the test and by at most 6.4 % after it, with none above 7 %.
-  The remaining differences are between two calculations (4p of the
-  heaviest elements), not an error bound.
-- A test on the 20 % alone, at any interval, withholds 2,879 Scofield
-  energies and also 3,971 of the Trzhaskovskaya ones, where the ratio
-  of heavy p levels changes that much between cells of a regular grid.
-  Restricted to the first two intervals it withholds nine
-  Trzhaskovskaya energies (Pt and Au 4p near 1 keV).
-- About half of the scanned energies have no Trzhaskovskaya value, so
-  the Scofield ratios kept there are not checked by this comparison.
+  before the test and by at most 6.4 % after it. The remaining
+  differences are between two calculations (4p of the heaviest
+  elements), not an error bound.
+- With one interval instead of two the largest remaining difference is
+  18 % (Re 3d); with three it is still 6.4 %. A tolerance of 10 %, 15
+  % or 30 % leaves the 6.4 % unchanged and withholds 2,304, 1,270 or
+  719 energies. The comparison does not single out 20 %.
+- The 20 % alone, at any interval, withholds 2,879 energies: the
+  ratio of a heavy p level changes that much between cells far above
+  its edge, where it agrees with Trzhaskovskaya.
+- About half of the scanned energies have no Trzhaskovskaya value
+  (every 3d level from Re up, for one), and the 6.4 % does not bound
+  the ratios kept there. A ratio given inside one of the first two
+  intervals can be off by up to the change across it. The largest
+  kept are Po 3d (0.830 at 2823 eV, 0.709 at 3000 eV: 17 %), Bi 3d
+  (11.5 %) and Ra 3d (10.6 %).
+- The test also withholds ratios that were close. Of 642 withheld
+  energies with a Trzhaskovskaya value, 375 were within 5 % of it; Gd,
+  Tb, Dy and Ho 3d at Al Kα are among them (0.660 to 0.676).
+- The Trzhaskovskaya table is not tested. Each of its lines starts 100
+  eV above its edge on a regular grid, so the reason does not apply;
+  applied there, the same test would withhold 2.8 % of its ratios,
+  mostly 5p, 5d and 6p of heavy elements below 300 eV, with nothing in
+  the bundled tables to say those are wrong.
 - Not compared with a measurement.
 
 The single components are not covered: `lookup` and

@@ -1028,7 +1028,8 @@ can rise steeply in the first tens of eV above its threshold, and the
 Scofield table has few cells there (Lu 3d3/2: 1662.4 eV, then 2000
 eV). Scofield gave 0.349 for Lu 3d at 1747 eV, where Trzhaskovskaya
 gives 0.685. At a tabulated cell the ratio is the table's own and is
-given. `not_resolved_by_grid` is a status of the ratio only; the two
+given. Trzhaskovskaya ratios are not tested: each of its lines starts
+100 eV above its edge. `not_resolved_by_grid` is a status of the ratio only; the two
 component lookups, and `lookup` / `lookup_with_status` in general, do
 not apply this test, so a single component read inside such an
 interval is still reported as `tabulated` (for Lu 3d3/2 at 1747 eV the

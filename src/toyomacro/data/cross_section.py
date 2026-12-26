@@ -1222,7 +1222,9 @@ class CrossSection:
         the ratio at the two cells that bound it differs by 20 % or more of
         the smaller, no ratio is given and ``status`` is
         ``not_resolved_by_grid``. At a tabulated cell the ratio is the
-        table's own and is given. The two component values in ``j_minus``
+        table's own and is given. The Trzhaskovskaya table is not tested:
+        each of its lines starts 100 eV above its edge and is tabulated
+        from there on a regular grid. The two component values in ``j_minus``
         and ``j_plus`` are still the interpolated ones, and in such an
         interval they are not reliable either: ``lookup`` and
         ``lookup_with_status`` do not apply this test.
@@ -1232,7 +1234,12 @@ class CrossSection:
         Trzhaskovskaya table also has a value, the Scofield ratios that
         remain differ from it by at most 6.4 %, a difference between two
         calculations and not an error bound. About half of the scanned
-        energies have no Trzhaskovskaya value to compare with.
+        energies have no Trzhaskovskaya value to compare with, and the 6.4
+        % does not bound those: a ratio given inside an edge interval can
+        be off by up to the change across it, 17 % for Po 3d between 2823
+        and 3000 eV, the largest that is kept. The test also withholds
+        ratios that were close: Gd to Ho 3d at Al Kα, where the
+        Trzhaskovskaya table answers.
 
         This is a theoretical, atomic quantity. **A theoretical
         cross-section ratio does not guarantee the measured peak-area
@@ -1322,6 +1329,8 @@ class CrossSection:
         interpolation inside cannot be trusted. An energy at a cell of a
         component is not tested against that component, and neither is an
         interval with an end at which the other component has no value.
+        Only lines on the table's shared grid are tested (Scofield), where
+        a line's first cell is at its own threshold.
         """
         elem_data = cls._get_data(table).get("data", {}).get(element, {})
         data = cls._get_data(table)
@@ -1336,7 +1345,12 @@ class CrossSection:
             return values[0] / values[1]
 
         for j in components:
-            cells = [e for e, _ in cls._valid_points(elem_data.get(f"{base}{j}"), data)]
+            line = elem_data.get(f"{base}{j}") or {}
+            if line.get("photon_energies"):
+                # A line on its own axis (Trzhaskovskaya) starts 100 eV
+                # above its edge, past the rise this test is for.
+                continue
+            cells = [e for e, _ in cls._valid_points(line, data)]
             if any(math.isclose(photon_energy, e, rel_tol=1e-12) for e in cells):
                 continue
             below = [e for e in cells if e < photon_energy]
