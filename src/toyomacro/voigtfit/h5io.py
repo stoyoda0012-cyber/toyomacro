@@ -1826,6 +1826,10 @@ class StreamingFitparaWriter:
                 del self._h5_out.attrs['_voigtfit_incomplete']
             if '_voigtfit_last_batch' in self._h5_out.attrs:
                 del self._h5_out.attrs['_voigtfit_last_batch']
+            # An in-place fit of a compressed file: the compressed form
+            # still holds the fit this one replaced, and readers prefer it.
+            if 'fitpara' in self._h5_out and 'fitpara_compressed' in self._h5_out:
+                del self._h5_out['fitpara_compressed']
 
         self._h5_out.close()
         self._h5_out = None

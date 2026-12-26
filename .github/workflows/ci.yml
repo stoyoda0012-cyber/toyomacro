@@ -173,6 +173,23 @@ jobs:
           "
           /tmp/cleanenv/bin/python -m toyomacro.guides | head -1
 
+      # The test jobs install from uv.lock, so they never see what a new
+      # user's resolver picks. This step resolves the mcp extra afresh.
+      - name: Install the wheel with the mcp extra, resolved without the lock
+        run: |
+          uv venv /tmp/mcpenv
+          uv pip install --python /tmp/mcpenv/bin/python "$(ls dist/*.whl)[mcp]"
+          uv pip list --python /tmp/mcpenv/bin/python | grep -i '^mcp'
+          cd /tmp
+          /tmp/mcpenv/bin/python -c "
+          import json
+          from toyomacro import mcp_server
+          out = json.loads(mcp_server.lookup_binding_energy('Si', '2p'))
+          assert out['binding_energy_eV'] == 99.0, out
+          assert mcp_server.mcp is not None
+          print('mcp extra resolves and the server imports')
+          "
+
       - name: Validate CITATION.cff
         run: uvx cffconvert --validate
 
