@@ -35,7 +35,7 @@ been granted where none is stated.
 | `trzhaskovskaya.json` | Relativistic σ, 10-energy grid 0.1–10 keV, Z = 1–100 | Hand-digitized (in the MATLAB Toyomacro era) from Trzhaskovskaya, Nefedov & Yarzhemsky, *At. Data Nucl. Data Tables* **77**, 97 (2001), DOI: 10.1006/adnd.2000.0849 (Z = 1–54) and **82**, 257 (2002), DOI: 10.1006/adnd.2002.0886 (Z = 55–100); the 10 keV column comes from Trzhaskovskaya, Nefedov & Yarzhemsky, *At. Data Nucl. Data Tables* **92**, 245 (2006), DOI: 10.1016/j.adt.2005.12.002, Table 2 (E = 10 keV). All three tabulate against *photoelectron* (kinetic) energy E — nine energies 100–5000 eV, then 10 keV — and print an experimental binding energy Eb per subshell. After v0.6.0 each line is read at photon energy E + Eb with its own Eb (stored per line as `binding_energy`); up to v0.6.0 the grid was read as photon energy, inherited from the MATLAB implementation. σ is in kb **for completely filled subshells**; see the units section. After v0.6.0 the table was read against all three papers cell by cell; five corrections were made (Eu 5p3/2 at 10 keV was 10x low; Er, Tm and Yb 3p3/2 and Os 3d5/2, printed in ADNDT 82, were missing), pinned by `tests/test_cross_section_trzhaskovskaya_transcription.py`. | Factual numerical values, hand-transcribed in the MATLAB era and re-expressed in this project's schema, fully cited. No publisher typography or prose is reproduced. |
 | `trzh2018_haxpes.json` | σ, β, γ, δ (outer shells, hν = 1.5–10 keV), and each line's binding energy as the paper prints it (taken there from Kibédi et al. 2008) | Trzhaskovskaya & Yarzhemsky, *At. Data Nucl. Data Tables* **119**, 99 (2018). DOI: 10.1016/j.adt.2017.04.003. Converted from the digitization by J. Willis, C. Kalha, M. B. Trzhaskovskaya, V. G. Yarzhemsky, D. O. Scanlon, A. Regoutz (UCL — Scanlon Materials Theory Group / Applied X-ray Spectroscopy Group). | Strongest basis in this table: the upstream UCL digitization records the lead author's approval — *"The reproduction of this data is approved by the lead author of the original paper, Malvina Trzhaskovskaya."* Retain a copy or permanent reference to that statement alongside this file. |
 | `trzh2019_inner.json` | σ, β, γ, δ (inner shells; eleven photon energies per element, from 2–12 keV for the lowest grid to 9–30 keV for the highest), and each line's binding energy as the paper prints it (same compilation) | Trzhaskovskaya & Yarzhemsky, *At. Data Nucl. Data Tables* **129–130**, 101280 (2019). DOI: 10.1016/j.adt.2019.05.001. Same UCL digitization team as above. | Same recorded author approval as above; same evidence retention applies. |
-| `binding_energy.json` | Elemental core-level binding energies (eV; integers except some rows of Np–Lr), per subshell | Standard elemental BE compilation — values follow the LBNL X-ray Data Booklet, except where noted at the end of this row "Electron binding energies" table (after Bearden & Burr 1967; Fuggle & Mårtensson 1980), e.g. Au 1s = 80725, Si 2p3/2 = 99, C 1s = 284. | Standard experimental constants, editorially compiled into this project's own schema. The values largely appear identically across compilations and derive from the primary literature cited (Bearden & Burr 1967; Fuggle & Mårtensson 1980); the LBNL X-Ray Data Booklet is given as a convenient cross-check, and its own presentation (which carries "©2000") is not reproduced. **Co 3p departs from the Booklet on purpose** (the table also departs from it elsewhere — N, O and F 1s, absent Ce and Eu 4f, the 7s of Ra–U and the rows of Np–Lr, which the Booklet does not have — for reasons not recorded): it is stored unresolved at 59 eV for both members, as Fuggle & Mårtensson, *J. Electron Spectrosc. Relat. Phenom.* **21**, 275 (1980), doi:10.1016/0368-2048(80)85056-0, Table 2 prints it — 58.8 and 59.0 eV from two instruments, in the column between 3p1/2 and 3p3/2, as for Mn and Fe. The Booklet marks its Co values † ("values taken from Ref. 3", i.e. Fuggle & Mårtensson, Booklet §1.1) and lists 3p1/2 = 58.9, the mean of the two, but 3p3/2 = 59.9, which appears in none of its cited sources: evidently a misprint of 58.9. It was the only spin-orbit pair in the table stored with 3p3/2 deeper than 3p1/2. Bearden & Burr 1967 give one Co M<sub>II,III</sub> level, 59.5 ± 0.3 eV, equidistant from 59 and 60; two NIST SRD 20 entries for Co metal 3p (59.70, 60.20) lie closer to the old 60. An equal pair records unresolved data, not degenerate levels: free-atom values put Co 3p3/2 about 2 eV less bound than 3p1/2 (e.g. Trzhaskovskaya et al. 2001, 66 and 68 eV). |
+| `binding_energy.json` | Elemental core-level binding energies (eV; integers except some rows of Np–Lr), per subshell | Standard elemental BE compilation — values follow the LBNL X-ray Data Booklet, except where noted at the end of this row "Electron binding energies" table (after Bearden & Burr 1967; Fuggle & Mårtensson 1980), e.g. Au 1s = 80725, Si 2p3/2 = 99, C 1s = 284. | Standard experimental constants, editorially compiled into this project's own schema. The values largely appear identically across compilations and derive from the primary literature cited (Bearden & Burr 1967; Fuggle & Mårtensson 1980); the LBNL X-Ray Data Booklet is given as a convenient cross-check, and its own presentation (which carries "©2000") is not reproduced. **Co 3p departs from the Booklet on purpose** (the table also departs from it elsewhere — N, O and F 1s, absent Ce and Eu 4f, the 7s of Ra–U and the rows of Np–Lr, which the Booklet does not have; for those see *The rows of Np–Lr and the equal pairs* below): it is stored unresolved at 59 eV for both members, as Fuggle & Mårtensson, *J. Electron Spectrosc. Relat. Phenom.* **21**, 275 (1980), doi:10.1016/0368-2048(80)85056-0, Table 2 prints it — 58.8 and 59.0 eV from two instruments, in the column between 3p1/2 and 3p3/2, as for Mn and Fe. The Booklet marks its Co values † ("values taken from Ref. 3", i.e. Fuggle & Mårtensson, Booklet §1.1) and lists 3p1/2 = 58.9, the mean of the two, but 3p3/2 = 59.9, which appears in none of its cited sources: evidently a misprint of 58.9. It was the only spin-orbit pair in the table stored with 3p3/2 deeper than 3p1/2. Bearden & Burr 1967 give one Co M<sub>II,III</sub> level, 59.5 ± 0.3 eV, equidistant from 59 and 60; two NIST SRD 20 entries for Co metal 3p (59.70, 60.20) lie closer to the old 60. An equal pair records unresolved data, not degenerate levels: free-atom values put Co 3p3/2 about 2 eV less bound than 3p1/2 (e.g. Trzhaskovskaya et al. 2001, 66 and 68 eV). |
 | `spin_orbit.json` | Spin-orbit reference: BE(j−) − BE(j+) per element and n, l (l = p, d, f), 579 levels of 99 elements, each with both binding energies, the source table and a state (see *The spin-orbit reference* below) | Derived, by `python -m toyomacro.data._spin_orbit_build`, from tables already bundled: the per-line binding energies of `trzh2018_haxpes.json` and `trzh2019_inner.json` (492 pairs), and `binding_energy.json` where those do not hold both members and it stores two different values (22 pairs). `trzhaskovskaya.json` and the in-code splittings of `core/xps_database.py` are compared with, not copied. | No value is newly taken from a source: every binding energy in it is already in a bundled table. The per-line binding energies of the 2018/2019 tables are a column those papers take from Kibédi et al. 2008 (see *The spin-orbit reference*); the review recorded for those two tables is the one in their rows, and none is recorded for that column separately. |
 | `compounds.json` | Compound and element properties for IMFP (N_v, density, M_w, E_g), 109 entries: 96 elements — including 11 transactinides (Rf, Db, Sg, Bh, Hs, Mt, Fl, Mc, Lv, Ts, Og) — 11 compounds, and two non-materials (`AVERAGE`, `Oxide`) | **Hand-entered by the author in 2020–2021 from Wikipedia and commonly quoted literature values.** Per-entry sources were not recorded at the time and cannot now be reconstructed. See *`compounds.json` — where these numbers came from* below. | Project-original selection and machine-readable arrangement, released under this package's licence. No published table is reproduced: the entry set is this project's own, and every entry that overlaps a TPP-series parameter table differs from it. **The constants are asserted, not cited** — that is a limitation of the data, not a rights question. Pass parameters explicitly where the value matters. |
 
@@ -423,7 +423,8 @@ one splitting per element and n, l, with its source and how far it is
 supported. It exists so that a doublet partner can be shown and
 assigned from a stated source. Before it, the only splitting a lookup
 returned was the `binding_energy.json` difference (Si 2p: 1.0 eV, and
-0.0 for the 125 of that table's 472 pairs stored as one value).
+0.0 for the pairs that table stores as one value: 77 of its 472, and
+125 before the doublets of Np–Fm were replaced).
 
 **It is not what the fitters use.** `core/xps_database.py` keeps its 46
 in-code splittings (*In-code constants* below), and `get_so_info`,
@@ -493,10 +494,12 @@ in the 2018 table, then the 2019 table.
     recorded. The 0.05 is a convention, not a derived bound; Ge 3d
     sits exactly on it and counts as agreeing.
 - **A pair those two tables store as one value is not compared.** It is
-  not a splitting of zero: `binding_energy.json` stores one value for
+  not a splitting of zero: `binding_energy.json` stored one value for
   Np–Fm 4p, where the 2018 and 2019 papers print members 242–363 eV
-  apart. That is a defect of `binding_energy.json`, recorded here and
-  not corrected by this table. Nor is it agreement: for a level such as
+  apart, and still does for Md–Lr. Since those doublets of Np–Fm were
+  replaced by the papers' own values (*The rows of Np–Lr and the equal
+  pairs* below), they are not compared either: a copy is not a second
+  value. Nor is an equal pair agreement: for a level such as
   Sc 3p (31.5 and 33.8 printed, 2.3 eV) an equal pair elsewhere may
   mean the level was not resolved, which would bound the splitting from
   above.
@@ -602,6 +605,118 @@ the bundled tables only:
 The single components are not covered: `lookup` and
 `lookup_with_status` still interpolate across the same intervals and
 report `tabulated`.
+
+## The rows of Np–Lr and the equal pairs
+
+`binding_energy.json` stores one value for both members of 77 of its 472
+spin-orbit pairs. They are of two kinds, and a third was removed.
+
+**59 pairs are in the rows that follow the Booklet (H–U).** They are
+levels a compilation of that kind gives as one unresolved value, or
+whose members fall on one integer once rounded to 1 eV; which of the two
+applies to each pair was not read against the Booklet for this change
+(Co 3p is the one pair that was, see `binding_energy.json` above): 2p of Ne–Al (4), 3p of Ar–Co (10), 3d of
+Zn, Ga and As (3), 4p of Kr, Cd–I and Pm (8), 4d of Pr–Sm and Tb–Tm (9),
+4f of Pr, Nd, Sm, Gd and Po–Ac (10), 5p of Pr, Nd, Sm, Eu, Dy and Pa (6),
+5d of Po–Ac and Pa (7), 6p of Fr and Ra (2). They are unchanged. An equal
+pair there records a level that was not resolved; it is not a splitting
+of zero, and `get_spin_orbit_split` returning 0.0 for it means "one value
+stored".
+
+**The rows of Np–Lr are not from the Booklet, which stops at U. They
+are the binding energies of the bundled Yeh–Lindau table.** All 190
+values those rows held (11 elements, every label) equal, value for
+value, the energy `cross_section.json` stores with each Yeh–Lindau line
+of the same subshell. That is why they start at 4s, carry one decimal
+and held one value for both members of every doublet: that table has no
+j. So does the 7s of Ra–U. What Yeh & Lindau's energy column is for
+these elements (calculated or compiled) was not read against the paper
+for this change; they are not presented here as measurements, although
+the row above describes the file as experimental constants, which holds
+for the Booklet rows only.
+
+Against the binding energies the 2018 and 2019 Trzhaskovskaya papers
+print, for the members of p, d and f doublets:
+
+| | levels compared | median difference | more than 5 % apart |
+|---|--:|--:|--:|
+| H–Bi, Booklet rows | 638 | 0.3 % | 97 (12 of the 439 bound by 100 eV or more) |
+| Po–U, Booklet rows | 134 | 0.7 % | 15 (5 of 109) |
+| Np–Fm, Yeh–Lindau energies, as they were | 96 | 10.9 % | 62 (46 of 80) |
+
+e.g. Np 4f stored 460.4 eV for both members where the paper prints
+403.4 and 414.3, and Np 4p 1042.1 eV where it prints 1086.0 and 1327.7.
+
+**The 48 doublets of Np–Fm (4p, 4d, 4f, 5p, 5d, 6p; 96 values) now hold
+the values the two papers print**, 92 from the 2018 table and 4 (the
+4p1/2 of Bk–Fm, above 1.5 keV) from the 2019 table. Each element's
+`sources` entry in the file names the table per label, and a test
+compares every one with the bundled paper table. (One of the 96, Es
+5p3/2 = 258.7, is the same number as before.)
+
+- **What these values are.** Both papers head the column "experimental
+  subshell binding energy" and take it from a compilation (Kibédi et
+  al. 2008) that was not read here (see *The spin-orbit reference*):
+  for which state of the element, and how far "experimental" holds for
+  Z = 93–100, is not established by this project. They are the numbers
+  the cross sections of those tables were computed with.
+- **Values copied as printed that look irregular.** Np 5p1/2 = 283.4 eV
+  is above Pu 5p1/2 = 282.5 (U 259.3, Am 303.0), and the 2002 paper
+  prints 274 for Np: a slip of about 10 eV somewhere upstream is
+  possible and was not resolved. Cm and Bk 5d3/2 are both 130.4, and
+  6p3/2 does not rise with Z (Pu 18.4, Am 18.1, Cm 18.9, Bk 18.3).
+- **Direction, against a table that is not their source.** The Eb
+  column of `trzhaskovskaya.json` (2001/2002, also headed experimental
+  there, from older compilations, integer eV) is by the same authors
+  but is a different set of numbers. Of the 96 values, 74 moved closer
+  to it, 21 moved away and one is unchanged; the median distance went
+  from 8.2 % to 1.6 %. The 21 are shallow levels (5p3/2 of five
+  elements, 5d3/2 and 6p3/2 of all eight), and for 6p3/2 the two
+  disagree by a factor of 2.2 to 2.7 (Np: 17.5 eV in the 2018 paper,
+  45 in the 2001/2002 table, 26.7 stored before). Which is nearer the
+  truth is not known: no measurement was read for this change, so for
+  these 21 it is a move to a stated source, not a demonstrated
+  improvement.
+- **What moves with them.** `BindingEnergy.lookup`, `from_string` and
+  `get_spin_orbit_split` for those labels (a bare label resolves to the
+  j = l + 1/2 member); the MCP `lookup_binding_energy`; the MCP
+  `calculate_sensitivity`, whose kinetic energy, IMFP and sensitivity
+  follow the binding energy (Np 4p at Al Kα on Scofield: 0.167 to
+  0.155; near a threshold much more); and the ionization threshold of
+  `CrossSection` for Np–Fm. With default arguments no cross section
+  that was a number became a different number: a line changes between
+  `below_threshold` and open at photon energies between the old value
+  and the new one (Np 4p at Mg Kα: no value before, because 4p1/2
+  counted as open below its table; 0.130 Mb on Scofield now, 4p3/2
+  alone, 4p1/2 being closed at 1327.7 eV). With
+  `extrapolate_below=True` a bare-label sum can change with the
+  component that closed (the same lookup: 0.155 to 0.130).
+- **Printed cells now withheld.** Read at every printed cell of every
+  line: on Scofield ten cells go from `tabulated` to `below_threshold`,
+  the first 4p3/2 cell of each of the eight elements (Np: cell at
+  1078.3 eV, 4p3/2 now 1086.0; 2.8 to 13.0 eV below the new values) and
+  the first 4d3/2 cell of Es (1031.1 eV) and Fm (1069.2 eV), 1.3 and
+  1.8 eV below; one comes back, Es 4d5/2 at 1000 eV (968.4 now, 1003.6
+  before). On Yeh–Lindau one, Cf 4p at Mg Kα (0.2285 Mb; threshold now
+  1291.5 eV). None on Trzhaskovskaya. The test of *The intensity ratio
+  just above an edge* reads the table's cells as printed, so the first
+  4d intervals of Es and Fm are still tested and still withheld; over
+  every doublet of the three tables that reading changes no result of
+  another element.
+- **No other element changes**, in any of the functions above.
+  `spin_orbit.json` is rebuilt to the same bytes: a pair copied from
+  the papers is not counted as another value.
+- **Not changed, by choice or for want of a source.** The s levels of
+  Np–Fm are printed in the same papers (Np 4s 1500.1, 5s 339.8, 6s
+  50.0) and were left at the Yeh–Lindau energies (1171.7, 261.3, 41.4):
+  only the doublets were in question. So in all eight rows the stored
+  4s now lies below the replaced 4p1/2 and the stored 5s below 5p1/2
+  (Np: 261.3 against 283.4), which was not so before. The unresolved 5f
+  and 6d are also unchanged. The whole rows of Md, No and Lr (18 equal
+  pairs) are Yeh–Lindau energies too, and neither paper covers them.
+- **Rebuilding.** `regenerate_cache()` would rebuild this file from the
+  maintainer's CSV and lose these 96 values and `sources`, as it would
+  the Co 3p correction.
 
 ## In-code constants
 

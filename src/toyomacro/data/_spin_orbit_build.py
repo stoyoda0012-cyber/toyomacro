@@ -28,8 +28,11 @@ Other values a positive splitting is compared with:
   tolerance 1.1 eV. Both are mostly integer eV: two values each rounded
   to 1 eV can put their difference 1.0 eV off, and two each printed to
   0.1 eV another 0.1 eV. A pair those tables store as one value is not
-  compared. It does not say the splitting is zero (for Np 4p the papers
-  print members 241.7 eV apart), and it is not counted as agreement.
+  compared. It does not say the splitting is zero (for Md 4p, as for
+  Np 4p before its row was replaced), and it is not counted as agreement.
+  Nor is a ``binding_energy.json`` pair that was itself copied from the
+  2018/2019 tables (the element's ``sources`` entry names them: the
+  doublets of Np-Fm): it is the same number, not a second one.
   A value agrees only when the tolerance is smaller than the splitting:
   1 in an integer table "agrees" with any splitting up to 2.1 eV, which
   cannot tell 0.3 eV from nothing. Such a value can still disagree.
@@ -157,6 +160,8 @@ def build() -> dict[str, Any]:
     """Return the whole reference, ``{"_meta": ..., "levels": ...}``."""
     be_raw = _load("binding_energy.json")["elements"]
     be = {el: v["orbitals"] for el, v in be_raw.items()}
+    # values binding_energy.json took from the 2018/2019 tables themselves
+    be_copied = {el: v.get("sources", {}) for el, v in be_raw.items()}
     t18 = _load("trzh2018_haxpes.json")["data"]
     t19 = _load("trzh2019_inner.json")["data"]
     t01 = _load("trzhaskovskaya.json")["data"]
@@ -186,6 +191,8 @@ def build() -> dict[str, Any]:
         src_minus = "trzh2018" if m18 is not None else ("trzh2019" if m19 is not None else None)
 
         be_pair = (be.get(el, {}).get(jp), be.get(el, {}).get(jm))
+        if jp in be_copied.get(el, {}) or jm in be_copied.get(el, {}):
+            be_pair = (None, None)  # a copy of the tables above, not another value
         others = {
             "binding_energy": _split(*be_pair),
             "trzh2001": _split(*_stored_pair(t01, el, jp, jm)),

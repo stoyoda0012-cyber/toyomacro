@@ -229,11 +229,12 @@ class TestRepresentativeRows:
         assert not ref.unresolved_at_precision
         assert "one value for both members" in ref.state_reason
 
-    def test_an_equal_pair_in_another_table_does_not_contradict(self):
-        """Np 4p: the 2018 paper prints 1086.0 and 1327.7; binding_energy.json
-        stores one value for both, which says nothing about the splitting."""
+    def test_a_pair_copied_from_the_papers_is_not_a_second_value(self):
+        """Np 4p: the 2018 paper prints 1086.0 and 1327.7, and
+        binding_energy.json now holds those two values. That pair is a copy:
+        it neither supports the splitting nor is it named as agreeing."""
         ref = BindingEnergy.get_spin_orbit("Np", "4p")
-        assert BindingEnergy.get_spin_orbit_split("Np", "4p") == 0.0
+        assert BindingEnergy.get_spin_orbit_split("Np", "4p") == pytest.approx(241.7)
         assert (ref.be_j_plus_eV, ref.be_j_minus_eV, ref.split_eV) == (1086.0, 1327.7, 241.7)
         assert ref.state == "provisional"
         assert "binding_energy" not in ref.state_reason

@@ -1001,7 +1001,8 @@ entry. Provenance and the rules: [`DATA_SOURCES.md`](DATA_SOURCES.md),
 
 `BindingEnergy.get_spin_orbit_split()` is kept for compatibility and
 still returns the `binding_energy.json` difference (Si 2p: 1.0; 0.0
-where that table stores one value for both members);
+where that table stores one value for both members, 77 of its 472
+pairs);
 `BindingEnergy.spin_orbit_levels()` lists every level the reference
 carries. The MCP tool `lookup_binding_energy` reports the reference
 value as `spin_orbit_split_eV` only for an `adopted` entry, so it is
