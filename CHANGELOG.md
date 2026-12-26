@@ -8,6 +8,34 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
+### Changed
+
+- **MCP `lookup_binding_energy` no longer gives a `provisional`
+  spin-orbit value as `spin_orbit_split_eV`.** The field is now given
+  only for an `adopted` entry, one checked against an independent
+  measurement. No entry is, so it is `null` for every level; in v0.8.0
+  it was a number for 258 levels. The nested `spin_orbit` object is
+  unchanged and still carries the table value with its state and
+  reason.
+  - Why: `provisional` means that another bundled value agreed, and for
+    226 of the 259 `provisional` entries that table is an integer-eV
+    one, compared within 1.1 eV. A splitting about 1 eV off passes: Bi
+    5d is 2.1 eV in the reference against 3 and 2 in the two integer
+    tables, As 3p 5.9 against 5 and 6, Br 3p 7.8 against 7 and 8. For
+    45 of the 226 a supporting value lies 0.8 eV or more from the
+    reference value. The other 33 agreed with, or also with, the
+    fitters' in-code value, which has no recorded source. v0.8.0 described these as approximate; a headline
+    number said more than that check supports.
+  - `spin_orbit.json` holds the same values and states. The
+    descriptions of `adopted` and `provisional` in its `_meta` are
+    reworded: `adopted` requires a check against an independent
+    measurement, and `provisional` is consistency between bundled
+    values, not verification. `BindingEnergy.get_spin_orbit` returns
+    what it did.
+  - No value was compared with a measurement in this change, and none
+    is adopted. The fitters, `BindingEnergy.lookup`,
+    `get_spin_orbit_split` and the intensity ratio are untouched.
+
 ## [0.8.0] - 2026-12-26
 
 Archived on Zenodo:

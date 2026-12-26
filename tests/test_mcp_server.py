@@ -17,12 +17,14 @@ class TestReferenceDataTools:
         out = json.loads(mcp_server.lookup_binding_energy("Si", "2p"))
         assert out["binding_energy_eV"] == pytest.approx(99.0, abs=1.0)
 
-    def test_spin_orbit_split_is_the_reference_value(self):
-        """Si 2p: 0.6 from the 0.1 eV table, where the integer table's 1.0
-        was reported before."""
+    def test_a_provisional_value_is_nested_not_the_headline(self):
+        """Si 2p: 0.6 from the 0.1 eV table, agreed with other bundled
+        values only, so it is carried in the entry and not given as the
+        splitting."""
         out = json.loads(mcp_server.lookup_binding_energy("Si", "2p"))
-        assert out["spin_orbit_split_eV"] == 0.6
+        assert out["spin_orbit_split_eV"] is None
         so = out["spin_orbit"]
+        assert so["split_eV"] == 0.6
         assert (so["precision_eV"], so["source_table"], so["state"]) == (
             0.1, "trzh2018", "provisional")
 
@@ -57,27 +59,59 @@ class TestReferenceDataTools:
         assert (out["spin_orbit"]["split_eV"], out["spin_orbit"]["state"]) == (
             1105.0, "not_covered")
 
-    def test_the_headline_is_never_zero_negative_or_unsettled(self):
+    def test_the_headline_is_given_for_adopted_entries_only(self):
+        """Over every level the tool answers. No entry is adopted, so none
+        has a headline; the 258 provisional ones keep their nested value."""
         from toyomacro.data import BindingEnergy
 
-        given = 0
+        given = provisional = 0
         for el in BindingEnergy.get_all_elements():
             for n in range(1, 8):
                 for letter in "spdf":
                     out = json.loads(mcp_server.lookup_binding_energy(el, f"{n}{letter}"))
+                    so = out.get("spin_orbit")
+                    if so is not None and so["state"] == "provisional":
+                        provisional += 1
+                        assert so["split_eV"] > 0
                     head = out.get("spin_orbit_split_eV")
                     if head is None:
                         continue
                     given += 1
-                    so = out["spin_orbit"]
-                    assert head > 0 and head == so["split_eV"]
-                    assert so["state"] == "provisional" and not so["unresolved_at_precision"]
-        assert given == 258
+                    assert so["state"] == "adopted" and head == so["split_eV"]
+        assert (given, provisional) == (0, 258)
+
+    @pytest.mark.parametrize("element, orbital, raw", [
+        ("Bi", "5d", 2.1), ("As", "3p", 5.9), ("Br", "3p", 7.8),
+    ])
+    def test_values_that_passed_only_the_integer_tables_are_not_given(
+            self, element, orbital, raw):
+        """About 1 eV from one of the integer tables each, within the 1.1
+        eV tolerance: provisional, and not a splitting to report."""
+        out = json.loads(mcp_server.lookup_binding_energy(element, orbital))
+        assert out["spin_orbit_split_eV"] is None
+        so = out["spin_orbit"]
+        assert (so["split_eV"], so["state"]) == (raw, "provisional")
+        assert "in-code" not in so["state_reason"]
+
+    def test_an_adopted_entry_is_the_headline(self, monkeypatch):
+        """The path no bundled entry takes yet."""
+        import dataclasses
+
+        from toyomacro.data import BindingEnergy
+
+        ref = dataclasses.replace(
+            BindingEnergy.get_spin_orbit("Au", "4f"), state="adopted")
+        monkeypatch.setattr(
+            BindingEnergy, "get_spin_orbit", classmethod(lambda cls, el, lv: ref))
+        out = json.loads(mcp_server.lookup_binding_energy("Au", "4f"))
+        assert out["spin_orbit_split_eV"] == 3.6
+        assert out["spin_orbit"]["state"] == "adopted"
 
     @pytest.mark.parametrize("label", ["2p ", "2p\t", "2p\n"])
     def test_a_padded_label_is_still_answered(self, label):
         out = json.loads(mcp_server.lookup_binding_energy("Si", label))
-        assert out["binding_energy_eV"] == 99.0 and out["spin_orbit_split_eV"] == 0.6
+        assert out["binding_energy_eV"] == 99.0
+        assert out["spin_orbit"]["split_eV"] == 0.6
 
     @pytest.mark.parametrize("label", ["2p3", "2p1"])
     def test_a_label_the_reference_cannot_read_is_answered_without_it(self, label):
