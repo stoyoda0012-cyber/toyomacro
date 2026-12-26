@@ -8,6 +8,16 @@ archived on Zenodo for a citable DOI.
 
 ## [Unreleased]
 
+### Fixed
+
+- **An in-place streaming fit of a compressed file no longer leaves the
+  earlier fit beside the new one** (`write_mode="inplace"`, in both
+  `StreamingFitparaWriter` classes). The file kept its old
+  `fitpara_compressed` next to the new `fitpara`, and readers take the
+  compressed form first, so they returned the earlier fit. The old
+  group is now removed when the fit completes. A fit that stops with an
+  error leaves it in place, with the file marked incomplete.
+
 ## [0.8.1] - 2026-12-26
 
 Archived on Zenodo:

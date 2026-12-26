@@ -671,6 +671,61 @@ class TestAFitOfACompressedFileIsTheOnlyOne:
             assert [k for k in h if k.startswith("fitpara")] == ["fitpara"]
             assert "misc" in h
 
+    @pytest.mark.parametrize("compress_on_close", [False, True])
+    def test_in_place_with_the_streaming_writer(self, tmp_path, compress_on_close):
+        """The old compressed fit must not stay beside the new one: readers
+        take the compressed form first."""
+        from toyomacro.io.compression import _encode_fitpara_to_h5, decode_fitpara_from_h5
+
+        path = tmp_path / "fit.h5"
+        old = np.full((N_D, 1, 9), 1.0, dtype=np.float32)
+        new = np.full((N_D, 1, 9), 5.0, dtype=np.float32)
+        with h5py.File(path, "w") as h:
+            _encode_fitpara_to_h5(h, old, dataset_name="fitpara_compressed")
+        config = StreamingWriterConfig(str(path), n_spectra=N_D, n_components=1,
+                                       write_mode="inplace",
+                                       compress_on_close=compress_on_close)
+        with StreamingFitparaWriter(config) as writer:
+            writer.write_batch(0, 0, new)
+        with h5py.File(path, "r") as h:
+            kept = [k for k in h if k.startswith("fitpara")]
+            if compress_on_close:
+                assert kept == ["fitpara_compressed"]
+                np.testing.assert_allclose(decode_fitpara_from_h5(h), new)
+            else:
+                assert kept == ["fitpara"]
+                np.testing.assert_array_equal(h["fitpara"][()], new)
+
+    def test_in_place_with_the_voigtfit_writer(self, tmp_path):
+        from toyomacro.io.compression import _encode_fitpara_to_h5
+        from toyomacro.voigtfit import h5io
+
+        path = tmp_path / "fit.h5"
+        with h5py.File(path, "w") as h:
+            _encode_fitpara_to_h5(h, np.full((N_D, 1, 9), 1.0, dtype=np.float32),
+                                  dataset_name="fitpara_compressed")
+        config = h5io.StreamingWriterConfig(str(path), n_spectra=N_D, n_components=1,
+                                            write_mode="inplace")
+        with h5io.StreamingFitparaWriter(config):
+            pass
+        with h5py.File(path, "r") as h:
+            assert [k for k in h if k.startswith("fitpara")] == ["fitpara"]
+
+    def test_a_failed_in_place_fit_keeps_the_earlier_one(self, tmp_path):
+        from toyomacro.io.compression import _encode_fitpara_to_h5, decode_fitpara_from_h5
+
+        path = tmp_path / "fit.h5"
+        old = np.full((N_D, 1, 9), 1.0, dtype=np.float32)
+        with h5py.File(path, "w") as h:
+            _encode_fitpara_to_h5(h, old, dataset_name="fitpara_compressed")
+        config = StreamingWriterConfig(str(path), n_spectra=N_D, n_components=1,
+                                       write_mode="inplace")
+        with pytest.raises(RuntimeError), StreamingFitparaWriter(config):
+            raise RuntimeError("stopped")
+        with h5py.File(path, "r") as h:
+            np.testing.assert_allclose(decode_fitpara_from_h5(h), old)
+            assert h.attrs["_toyomacro_incomplete"]
+
 
 class TestIntensitiesThatAreNotCounts:
     """uint16 is for whole numbers; anything else stays float32."""

@@ -1,11 +1,11 @@
 # Test inventory
 
-This suite has **3,076 automated tests** across **109 files**, in two
+This suite has **3,080 automated tests** across **109 files**, in two
 locations:
 
 | Location | Scope | Files | Tests |
 |---|---|--:|--:|
-| `tests/` | Library body — lineshapes, backgrounds, templates, I/O, quantification, meta | 71 | 1,913 |
+| `tests/` | Library body — lineshapes, backgrounds, templates, I/O, quantification, meta | 71 | 1,917 |
 | `src/toyomacro/voigtfit/tests/` | VoigtFit engine — solvers, encoders, information theory | 38 | 1,163 |
 
 Every test here runs on a plain `pip install` (no GUI or instrument
@@ -21,7 +21,7 @@ values to copy in, when one of them drifts.
 Tests fall into two purposes. The distinction matters when deciding
 what to run:
 
-- **Contract / regression** (2,644 tests, 86%) — guarantee the library
+- **Contract / regression** (2,648 tests, 86%) — guarantee the library
   behaves correctly: lineshape math, background algorithms, solver
   routing, file readers, template conversion, and the reference-data
   tables. Fast, deterministic.
@@ -49,7 +49,7 @@ pytest -k "not gvrt and not si2p and not encoder and not roundtrip and not multi
 Twelve of the tests counted on this page assert a wall-clock rate or an
 elapsed time, so they fail on hardware slower than the machine their
 thresholds were set on rather than on a defect. They carry the `perf`
-marker; `pytest -m "not perf"` drops them and leaves 3,064. Marking
+marker; `pytest -m "not perf"` drops them and leaves 3,068. Marking
 changes nothing about what is collected, so every count here still
 holds.
 
@@ -98,7 +98,7 @@ numerical source, commit it first and then regenerate, so that
 cannot check `source_commit` and skips that one test; the source digest
 and the bytes are checked everywhere.
 
-## Library body — `tests/` (1,913)
+## Library body — `tests/` (1,917)
 
 ### Claim guards — noise model, versions, backends, comparisons (181)
 | Tests | File | Guards |
@@ -157,13 +157,13 @@ and the bytes are checked everywhere.
 | 4 | `test_example_data.py` | `examples/data/` generator reproduces the shipped file |
 | 2 | `test_gvrt_cli.py` | `gvrt` CLI subcommand (smoke) |
 
-### I/O & readers (357)
+### I/O & readers (361)
 | Tests | File | Guards |
 |--:|---|---|
 | 68 | `test_readers.py` | Format detection + reader factory (`.pxt` / `.vms` / `.npl`) |
 | 38 | `test_readers_synthetic.py` | Reader behaviour on synthetic files — runs without local instrument data |
 | 70 | `test_readers_peak_h5.py` | Scienta Omicron PEAK `.h5` on synthetic files: told apart from Toyomacro's own HDF5 by content, not extension; image returned energy-first with the stored orientation and the transposition recorded; both axes are channel centres (`offset + delta * i`), not the stored datasets half a step away, and a file without that scaling is read with a warning and a record of which axes hold stored values; three-dimensional data refused; an energy axis label that contradicts the energy mode refused, the label used when the mode is missing; the energy axis converted from meV or keV to eV with a record, an unknown unit refused and a missing one reported and recorded; the scale reported in one spelling however the file writes it, so that the importer converts and flags the saved axis correctly; an energy mode naming neither scale replaced by the label with a warning or refused; axis attributes that contradict the stored axis refused; excitation and pass energy converted by their own units, or left unknown; detector role from the axis unit; unstated or zero settings stay unknown; intensity labelled as the file labels it; `ensure_h5`, `import_folder` and the CLI convert PEAK files and leave other HDF5 alone; a file that cannot be opened is not called another format; vendor and type alone do not make a PEAK file |
-| 70 | `test_import_overwrite_guard.py` | What the importer may replace: a PEAK measurement file, a file converted from one, a link to either and an HDF5 file that is not empty and cannot be opened are never written over by any format, at the plain or the `_compressed` name; the conversion of a PEAK file replaces nothing at all (not a file that appears after the check, nor through a dangling link), stands beside its input and the outputs of the other exports, is reused by content whatever the time stamps, is not reused when the input changed, came from another directory, was handed in as data or had its axis converted, and leaves no file behind when it fails or its input changes meanwhile; the other formats keep replacing their earlier output and reusing by name and time, and a fitted or compressed copy beside the output is not returned for it; of a plain and a compressed conversion the fitted one is reused; a region whose output name such a file holds is named with every call, and one whose name makes no file name does not stop the others; a streaming fit of a compressed file holds one fit only; `toyomacro convert` leaves PEAK files out; intensities that are not whole numbers stay float32 under compression |
+| 74 | `test_import_overwrite_guard.py` | What the importer may replace: a PEAK measurement file, a file converted from one, a link to either and an HDF5 file that is not empty and cannot be opened are never written over by any format, at the plain or the `_compressed` name; the conversion of a PEAK file replaces nothing at all (not a file that appears after the check, nor through a dangling link), stands beside its input and the outputs of the other exports, is reused by content whatever the time stamps, is not reused when the input changed, came from another directory, was handed in as data or had its axis converted, and leaves no file behind when it fails or its input changes meanwhile; the other formats keep replacing their earlier output and reusing by name and time, and a fitted or compressed copy beside the output is not returned for it; of a plain and a compressed conversion the fitted one is reused; a region whose output name such a file holds is named with every call, and one whose name makes no file name does not stop the others; a streaming fit of a compressed file holds one fit only; `toyomacro convert` leaves PEAK files out; intensities that are not whole numbers stay float32 under compression |
 | 33 | `test_vamas_iso.py` | VAMAS read by ISO 14976 counts, not line positions: variable comments, empty fields, every corresponding variable; 1e37 and two-digit years left unknown; a transmission curve in the file is not taken as applied; out-of-scope blocks (AES diff included) listed with a reason; unsupported modes, sputter-ion techniques, inclusion lists, broken or inconsistent counts and lines left after the last block stop the file without echoing comment text; a retard ratio is not a pass energy; comments never reach HDF5; `ensure_h5` writes one file per block even when names normalise alike, keeps names inside the output directory, and warns about a region it could not import; the 15 public files of Zenodo 7074887 when a local copy is present |
 | 38 | `test_provenance_round_trip.py` | Schema 1.1 round trip: a value the file states comes back confirmed, an unknown stays unknown (no structural default stored), a user declaration comes back with its origin and history, a 1.0 group gains no facts, and every stored series comes back exactly on the file's own axis through import, compression, repack and the streaming writer; reusing a reader keeps the file's axis; declarations are checked before anything changes; an inferred "no curve" is marked inferred; an unknown origin on disk is dropped; series keep file order past ten; a declaration on a PXT region reaches the file through `data=`; declaring no curve clears its variable; a value that cannot be stored warns; `data=` does not parse the file again; a reader for another file is refused |
 | 33 | `test_provenance_schema.py` | HDF5 provenance layout, versioning, and legacy-file fallback |
