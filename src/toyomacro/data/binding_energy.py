@@ -24,11 +24,12 @@ from toyomacro.data.paths import load_binding_energy_data, load_spin_orbit_data
 
 #: How far a spin-orbit splitting of the reference is supported.
 SpinOrbitState = Literal[
-    "adopted",      # checked and judged fit for the use; assigned by hand, to no
-                    # entry yet
+    "adopted",      # checked against an independent measurement and judged
+                    # fit for the use; assigned by hand, to no entry yet
     "provisional",  # both binding energies are the source table's, another
                     # bundled value agrees with the splitting and none
-                    # disagrees: approximate
+                    # disagrees: consistent between bundled tables, not
+                    # checked against a measurement
     "to_verify",    # negative as printed, printed equal, another value
                     # disagrees beyond tolerance, or no other value supports
                     # it: no position to show
@@ -65,9 +66,10 @@ class SpinOrbitReference:
             Trzhaskovskaya tables do not hold both members), or None.
         be_j_plus_eV, be_j_minus_eV: The two binding energies the source
             table prints.
-        state: See :data:`SpinOrbitState`. Only ``adopted`` and
-            ``provisional`` values are meant to be shown as a position,
-            and a ``provisional`` one only as approximate.
+        state: See :data:`SpinOrbitState`. Only an ``adopted`` value is
+            meant to be shown as a position. A ``provisional`` one is an
+            unverified table difference: show it, if at all, with its
+            state and what it agreed with.
         state_reason: Why the entry has its state, in words.
         statistical_ratio: (2j- + 1)/(2j+ + 1) = l/(l + 1): 0.5 for p,
             2/3 for d, 0.75 for f; None for s. Not a measured area ratio;
@@ -199,9 +201,11 @@ class BindingEnergy:
         0.55 there, 0.7 here) and from ``to_verify`` entries by up to 6.7
         eV (Hf 4d: 16.8 there, 10.1 here). No entry is ``adopted``, and a
         ``provisional`` one is only as good as what it agreed with, which
-        ``state_reason`` names: for some levels that is an integer-eV
-        table, for some the fitters' in-code value, which has no recorded
-        source.
+        ``state_reason`` names. For 226 of the 259 that is integer-eV
+        tables only, a check that passes anything within 1.1 eV: Bi 5d is
+        2.1 here against 3 and 2 in those tables. For the other 33 it is
+        or includes the fitters' in-code value, which has no recorded
+        source. None was compared with an independent measurement.
 
         Where the Trzhaskovskaya tables do not hold both members, a
         ``binding_energy.json`` pair is carried with state ``not_covered``

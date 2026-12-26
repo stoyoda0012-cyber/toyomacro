@@ -42,8 +42,12 @@ def lookup_binding_energy(element: str, orbital: str) -> str:
     binding energies each printed to 0.1 eV, for showing or assigning a
     doublet partner. It is approximate, not a measurement of the sample,
     and not the value the fitters hold a doublet at.
-    `spin_orbit_split_eV` is given only when the state is "adopted" or
-    "provisional"; it is null otherwise. The `spin_orbit` object always carries the raw
+    `spin_orbit_split_eV` is given only when the state is "adopted",
+    that is, checked against an independent measurement. No entry is
+    yet, so it is null for every level. A "provisional" value agreed
+    with another bundled table only, often an integer-eV one, and can
+    be about 1 eV off; it is not given here. The `spin_orbit` object
+    always carries the raw, unverified
     BE(j-) - BE(j+) where the reference has one (negative ones with
     their sign), the source table, state and reason. There, 0.0 with
     `unresolved_at_precision` means the two members are printed equal,
@@ -75,9 +79,7 @@ def lookup_binding_energy(element: str, orbital: str) -> str:
         "element": element,
         "orbital": orbital,
         "binding_energy_eV": be,
-        "spin_orbit_split_eV": (
-            so.split_eV if so.state in ("adopted", "provisional") else None
-        ),
+        "spin_orbit_split_eV": so.split_eV if so.state == "adopted" else None,
         "spin_orbit": {
             "j_plus": so.j_plus,
             "j_minus": so.j_minus,

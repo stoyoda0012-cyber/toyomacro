@@ -216,14 +216,18 @@ not an instrument RSF. Its result says whether the cross-section was
 tabulated or extrapolated for that line, and refuses below a line's
 first tabulated energy.
 
-`lookup_binding_energy` also returns a spin-orbit splitting. It is the
-difference of two tabulated binding energies, each printed to 0.1 eV:
-use it to say where a doublet partner is expected, as approximate, and
-do not hold a fit at it. `spin_orbit_split_eV` is `null` when the entry's
-state is `to_verify` or `not_covered`; the `spin_orbit` object then
-says why (for a label the reference cannot read, such as `2p3`,
-`spin_orbit` is itself `null`). Report the state
-with the value. The tool answers only levels it has a binding energy
+`lookup_binding_energy` also returns a spin-orbit entry. Its
+`spin_orbit_split_eV` is given only for an entry checked against an
+independent measurement (`adopted`). No entry is yet, so it is `null`
+for every level: do not report a splitting from it. The `spin_orbit`
+object carries the unverified table value (`split_eV`, the difference
+of two tabulated binding energies, each printed to 0.1 eV) with its
+state and reason; for a label the reference cannot read, such as `2p3`,
+`spin_orbit` is itself `null`. A `provisional` value agreed with another
+bundled table only, usually an integer-eV one, and can be about 1 eV
+off. If you quote it, say that it is an unverified table difference,
+give the state and what it agreed with, and do not hold a fit at it.
+The tool answers only levels it has a binding energy
 for; `BindingEnergy.get_spin_orbit` reaches the others.
 
 ## 8. Where the details are

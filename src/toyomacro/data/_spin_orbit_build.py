@@ -38,7 +38,11 @@ Other values a positive splitting is compared with:
   eV allowed for the in-code value, whose uncertainty is not recorded.
   The 0.05 is a convention, not a derived bound.
 
-No rule adopts a value: ``adopted`` is assigned by hand, to nothing yet.
+No rule adopts a value: ``adopted`` is assigned by hand, to nothing yet,
+and only after a check against an independent measurement. ``provisional``
+is agreement between bundled tables. Against the integer tables that is a
+coarse check (226 of the 259 have no other support), and a splitting about
+1 eV off passes it.
 """
 
 from __future__ import annotations
@@ -96,14 +100,19 @@ META = {
         ),
     },
     "states": {
-        "adopted": "checked and judged fit for the use; assigned by hand, to no entry yet",
+        "adopted": (
+            "checked against an independent measurement and judged fit for "
+            "the use; assigned by hand, to no entry yet"
+        ),
         "provisional": (
             "both binding energies are those of the source table, and at "
             "least one other bundled value agrees with the splitting, within "
             "a tolerance smaller than the splitting, while none disagrees. "
-            "Approximate: each energy is printed to 0.1 eV, and whether the "
-            "compiled energies are free-atom or solid-state values is not "
-            "established"
+            "This is consistency between bundled tables, not a check against "
+            "a measurement: the tolerance against an integer-eV table is 1.1 "
+            "eV, so a splitting about 1 eV off can pass. Each energy is "
+            "printed to 0.1 eV, and whether the compiled energies are "
+            "free-atom or solid-state values is not established"
         ),
         "to_verify": (
             "negative as printed, printed equal, another value disagrees "

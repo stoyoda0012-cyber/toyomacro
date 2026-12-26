@@ -962,10 +962,17 @@ seven `provisional` entries, Si 2p among them), which differ from `provisional` 
 up to 6.7 eV (Hf 4d: 16.8 in the fitters, 10.1 here). No entry is
 `adopted`.
 
+**`provisional` is not verified.** For 226 of the 259 `provisional`
+entries the only support is an integer-eV table, compared within 1.1
+eV, so a splitting about 1 eV off passes: Bi 5d is 2.1 here (24.4 and
+26.5 printed) against 3 and 2 in the two integer tables. For 45 of the
+226 a supporting value lies 0.75 eV or more from the reference value.
+None of the 259 was compared with an independent measurement.
+
 | state | meaning | show the partner's position? |
 |---|---|---|
-| `adopted` | checked and judged fit for the use; assigned by hand, to no entry yet | yes |
-| `provisional` | both binding energies are the source table's, at least one other bundled value agrees with the splitting, within a tolerance smaller than the splitting, and none disagrees | only marked as approximate |
+| `adopted` | checked against an independent measurement and judged fit for the use; assigned by hand, to no entry yet | yes |
+| `provisional` | both binding energies are the source table's, at least one other bundled value agrees with the splitting, within a tolerance smaller than the splitting, and none disagrees. Consistency between bundled tables, not a check against a measurement | only as an unverified table difference, with its state and what it agreed with |
 | `to_verify` | negative as printed, printed equal, another value disagrees beyond tolerance, or no other value supports it | no; show the reason |
 | `not_covered` | the Trzhaskovskaya tables do not hold both members; also an s level, and a level or element the reference does not carry | no; show the reason |
 
@@ -997,8 +1004,9 @@ still returns the `binding_energy.json` difference (Si 2p: 1.0; 0.0
 where that table stores one value for both members);
 `BindingEnergy.spin_orbit_levels()` lists every level the reference
 carries. The MCP tool `lookup_binding_energy` reports the reference
-value as `spin_orbit_split_eV` only for an `adopted` or `provisional`
-entry (`null` otherwise) and the whole entry, raw value included, under `spin_orbit`. The tool answers
+value as `spin_orbit_split_eV` only for an `adopted` entry, so it is
+`null` for every level until one is adopted, and the whole entry,
+unverified value included, under `spin_orbit`. The tool answers
 only levels it has a binding energy for: 87 of the 579 reference
 levels, seven of the eight negative pairs among them, return its
 "No binding energy" error and are reachable through
