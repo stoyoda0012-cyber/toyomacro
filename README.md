@@ -497,6 +497,8 @@ release is archived on Zenodo:
 
 - **All versions** (resolves to the latest release):
   [10.5281/zenodo.22092076](https://doi.org/10.5281/zenodo.22092076)
+- **v0.9.0**:
+  [10.5281/zenodo.25671538](https://doi.org/10.5281/zenodo.25671538)
 - **v0.8.1**:
   [10.5281/zenodo.25645278](https://doi.org/10.5281/zenodo.25645278)
 - **v0.8.0**:

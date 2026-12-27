@@ -10,6 +10,9 @@ archived on Zenodo for a citable DOI.
 
 ## [0.9.0] - 2026-12-27
 
+Archived on Zenodo:
+[10.5281/zenodo.25671538](https://doi.org/10.5281/zenodo.25671538).
+
 ### Fixed
 
 - **The MLX Voigt kernels no longer hold the Faddeeva function at the
