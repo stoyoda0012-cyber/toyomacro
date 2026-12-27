@@ -888,8 +888,8 @@ class CrossSection:
         free-atom energy and never gates. Where the table's cells and
         ``BindingEnergy`` disagree, ``below_threshold`` overrides the
         table: it withholds cells the table prints below the
-        ``BindingEnergy`` value (47 on Yeh-Lindau, e.g. As 2s at Al K-alpha;
-        73 on Scofield, e.g. Ar 1s1/2 at 3199.8 eV; none on
+        ``BindingEnergy`` value (48 on Yeh-Lindau, e.g. As 2s at Al K-alpha;
+        82 on Scofield, e.g. Ar 1s1/2 at 3199.8 eV; none on
         Trzhaskovskaya, whose cells start 100 eV above its own binding
         energies), as v0.4.0 did. Known limits
         of that source apply too; unresolved spin-orbit pairs are stored

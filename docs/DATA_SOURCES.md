@@ -681,7 +681,7 @@ compares every one with the bundled paper table. (One of the 96, Es
   `get_spin_orbit_split` for those labels (a bare label resolves to the
   j = l + 1/2 member); the MCP `lookup_binding_energy`; the MCP
   `calculate_sensitivity`, whose kinetic energy, IMFP and sensitivity
-  follow the binding energy (Np 4p at Al Kα on Scofield: 0.167 to
+  follow the binding energy (Np 4p at Al Kα on Scofield, in Si: 0.167 to
   0.155; near a threshold much more); and the ionization threshold of
   `CrossSection` for Np–Fm. With default arguments no cross section
   that was a number became a different number: a line changes between
